@@ -129,6 +129,8 @@ suppresses raw tool progress. Use `Engine::with_tool_progress_policy` with a
 fast, allowlisted `ToolProgressPolicy::sanitized` filter if status text helps.
 It filters both journal previews and local observers, independently of other
 middleware. Progress is sampled and best-effort, not confirmation of an effect.
+[Durable tool interactions](site/src/interactions.md) can pause before this guarded
+execution path. A saved reply is not authorization or evidence of execution.
 
 ## Run the local release gate
 
@@ -158,7 +160,9 @@ done < docs/production-guard-temporal-cases.txt
 The gate covers hard loss before and after receipt commit while storage is
 unavailable, restoration with exactly one external order, concurrent admission
 count/byte limits and expiry, pinned rolling deployment with history replay,
-provider binding, and safe previews. It grades **artifact and transcript
+provider binding, safe previews, and durable interaction replies through worker
+replacement, reply races, expiry, cancellation, and lost acknowledgments. It
+also grades **artifact and transcript
 integrity** separately from **required facts**: after compaction, rollover and
 worker replacement, four exact facts must appear in both translated provider
 requests and the checked fallback's scripted final answer. This is not a model

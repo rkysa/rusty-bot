@@ -72,6 +72,8 @@ A stopped turn preserves committed receipts and saved drafts. It can identify an
 
 This is a storage-backed display feed, not the provider's raw token stream or a permanent audit log. Pages allow 1–64 events; the session keeps its most recent 256. `ModelStepStarted` clears the preview and `AssistantPreview` replaces it with cumulative text, not a delta. Text previews are capped at 2 KiB. With `AgentRuntime`, the snapshot also includes running tools and their latest throttled previews. Tool arguments, media and reasoning are not included in event bodies. Use `history()` for exact content and [observers](reliability.md#runtime-hooks) for read-side integrations.
 
+[Interactive tools](interactions.md) use the same journal. Fetch pending cards by ID from the baseline and after an `InteractionOpened` event; submit answers separately from chat.
+
 ## Large inputs and results
 
 Without `AgentRuntime`, a direct multimodal update must fit Temporal's default 2 MiB payload limit minus 4 KiB for the envelope. With it, use `UserContent::for_storage(blocks)` for a larger rich input. The client stages inputs, then sends a reference; the worker stores plans and detailed results in session storage rather than copying every body into Temporal history. This does not remove model limits, storage costs, application upload quotas, or per-run event limits. Apply cleanup quotas to staged requests that may never be admitted.

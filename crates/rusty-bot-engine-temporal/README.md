@@ -299,6 +299,8 @@ an execution close/open pair.
 Reads use shared session storage, not Workflow Queries, and require no running
 worker once you have a `Session` handle. Apps control polling frequency and transport. Per-turn PostgreSQL polls the session head; document adapters may load the full document. With `AgentRuntime`, `ToolStarted` and throttled `ToolProgress` precede committed receipts, and `snapshot_with_cursor()` includes running calls and their latest preview. The preview feed uses storage only; legacy model partial Signals are unchanged.
 
+Author-defined [durable tool interactions](../../docs/site/src/interactions.md) use the same journal. Both cursor-bearing reads include pending interaction IDs; fetch display details separately and send replies through `respond_interaction`, not `send_message`.
+
 ## Stop a turn
 
 Pass an optional execution deadline when sending a request. It starts when the

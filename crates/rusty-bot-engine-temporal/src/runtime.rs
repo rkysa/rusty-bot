@@ -9,6 +9,7 @@ mod decisions;
 mod diagnostics;
 mod dispatch;
 mod effects;
+pub(super) mod interaction_workflow;
 mod middleware;
 pub(crate) use dispatch::Dispatch;
 pub use middleware::*;
@@ -146,6 +147,9 @@ impl AgentRuntime {
         // Text deployments keep their original revision. JSON constraints are immutable.
         if !matches!(format, rusty_bot_providers::OutputFormat::Text) {
             hash.update(serde_json::to_vec(format).expect("JSON output format"));
+        }
+        if !r.interacting().is_empty() {
+            hash.update(serde_json::to_vec(&("durable-interactions-v1", r.interacting())).expect("JSON registry"));
         }
         if let Some(policy) = &self.reliability {
             hash.update(policy.fingerprint());

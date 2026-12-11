@@ -38,7 +38,11 @@ pub use tool_receipt::{MAX_STORED_TOOL_RESULT_BYTES, RecordedToolInput, Recorded
 mod tool_progress;
 pub use tool_progress::ToolProgressPolicy;
 mod tools;
-pub use rusty_bot_durable_tool::{Tool, ToolContext, ToolError, ToolOutput, WorkspaceRequirement};
+pub use rusty_bot_durable_tool::{
+    InteractionRequest, InteractiveTool, Preparation, PreparationContext, PreparationError,
+    Tool, ToolContext, ToolError, ToolOutput, ToolPreparation, WorkspaceRequirement,
+};
+pub use rusty_bot_session::{InteractionId, InteractionOutcome, InteractionReplyResult, InteractionView, InvalidInteractionId};
 pub use tools::{PingTool, ToolActivities, ToolActivityInput, WorkspaceValidationInput};
 mod client;
 pub use client::{Engine, EngineError, EngineOptions, EngineResult, ExecutionStatus, Session, SessionClient};
@@ -168,6 +172,9 @@ pub struct SessionInput {
     /// Enables the bounded request protocol for new logical sessions only.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub bounded_admission: bool,
+    /// Opt-in only on new, pinned, guarded sessions.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub interactions: bool,
 }
 
 impl SessionInput {
@@ -819,6 +826,7 @@ pub struct ChatSessionWorkflow {
     rolling_over: bool,
     settled_turns: u64,
     active_turn: Option<turn_control::ActiveTurn>,
+    interaction_wait: Option<runtime::interaction_workflow::InteractionWait>,
 }
 
 #[workflow_methods]
@@ -836,6 +844,7 @@ impl ChatSessionWorkflow {
             rolling_over: false,
             settled_turns: 0,
             active_turn: None,
+            interaction_wait: None,
         }
     }
 
@@ -1145,6 +1154,14 @@ impl ChatSessionWorkflow {
             input.timeout_ms,
         )
         .await
+    }
+
+    #[update]
+    pub async fn respond_interaction_ref(
+        ctx: &mut WorkflowContext<Self>,
+        reply: runtime::interaction_workflow::InteractionReplyRef,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        runtime::interaction_workflow::respond(ctx, reply).await
     }
 
     #[update]
@@ -1893,6 +1910,8 @@ mod draft_persistence_tests;
 mod guard_acceptance;
 #[cfg(test)]
 mod history_tests;
+#[cfg(test)]
+mod interaction_tests;
 #[cfg(test)]
 mod lifecycle_tests;
 #[cfg(test)]

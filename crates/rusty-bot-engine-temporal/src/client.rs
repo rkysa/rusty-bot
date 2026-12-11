@@ -1,7 +1,10 @@
 //! Embeddable host API. Configuration and storage are owned by the caller.
 use super::*;
 use crate::{agent_definition::{ProviderProfile, SessionConfiguration}, authorization::AuthorizerBinding, worker_host::WorkerServices};
-use rusty_bot_session::{SessionConfig, SessionListRequest, StoredSession};
+use rusty_bot_session::{
+    DurableChange, InteractionChange, InteractionRecord, InteractionStageError, SessionConfig,
+    SessionListRequest, StagedInteractionReply, StorageError, StoredSession,
+};
 use temporalio_client::{
     Client, ClientOptions, Connection, ConnectionOptions, HistoryEventFilterType, Url,
     WorkflowDescribeOptions, WorkflowExecuteUpdateOptions, WorkflowExecutionInfo,
@@ -382,6 +385,7 @@ impl Engine {
                 multimodal_input: self.multimodal_input,
                 agent_runtime: self.runtime_config.clone(),
                 runtime_pin: self.session_configuration().runtime_pin(),
+                bounded_admission: self.admission.is_some(),
             },
         }
     }
@@ -414,6 +418,7 @@ impl Engine {
             runtime_base: self.runtime_config.as_ref().map(|r| r.revision(&self.tools, &provider.output)),
             provider,
             recorded_tool_results,
+            interactions: !self.tools.interacting().is_empty(),
             legacy_tools: if legacy { self.tools.specs() } else { Default::default() },
             legacy_versions: if legacy { self.tools.versions() } else { Default::default() },
             legacy_requirements: if legacy { self.tools.requirements() } else { Default::default() },
@@ -576,6 +581,7 @@ impl SessionClient {
 
     async fn store_new(&self, id: String, model: String, initial_history: ChatHistory) -> EngineResult<StoredSession> {
         let c = &self.config;
+        c.validate_interactions()?;
         c.provider.validate_model(&model)?;
         let config = SessionConfig {
             id, model, initial_history,
@@ -632,6 +638,7 @@ impl SessionClient {
                     tools: c.legacy_tools.clone(),
                     runtime_pin: stored.runtime_revision.clone(),
                     bounded_admission,
+                    interactions: c.interactions,
                     max_tool_rounds: if recorded_tool_results { 0 } else { 8 },
                     tool_versions: c.legacy_versions.clone(),
                     tool_requirements: c.legacy_requirements.clone(),
@@ -1153,6 +1160,67 @@ impl Session {
             _ => None,
         })
     }
+    /// Read one display request or resolution from storage, without a worker.
+    /// The host must authorize this read; an interaction ID is not a credential.
+    pub async fn interaction(&self, id: &InteractionId) -> EngineResult<Option<InteractionView>> {
+        Ok(self.read_interaction(id).await?.map(|record| record.view()))
+    }
+
+    async fn read_interaction(&self, id: &InteractionId) -> EngineResult<Option<InteractionRecord>> {
+        if !id.matches_workflow(&self.workflow_id) {
+            return Ok(None);
+        }
+        Ok(self.storage.read_interaction(&self.id, id).await?)
+    }
+
+    /// Submit a JSON reply separately from chat. Reuse the same response ID
+    /// and body after disconnect or an error with unknown acknowledgment.
+    /// `Accepted` means that this exact answer is durable, not that a tool ran.
+    pub async fn respond_interaction(
+        &self, id: &InteractionId, response_id: &str, body: serde_json::Value,
+    ) -> EngineResult<InteractionReplyResult> {
+        use InteractionReplyResult as Reply;
+        let Some(reply) = StagedInteractionReply::new(response_id, body) else { return Ok(Reply::InvalidReply); };
+        let Some(record) = self.read_interaction(id).await? else { return Ok(Reply::NotFound); };
+        if let Some(result) = record.reply_result(&reply) {
+            return Ok(result);
+        }
+        let InteractionView::Pending { request, .. } = record.view() else { unreachable!("resolved replies were handled") };
+        if !crate::tools::reply_validator(request.reply_schema()).is_ok_and(|v| v.is_valid(reply.body())) {
+            return Ok(Reply::InvalidReply);
+        }
+        let handle = self.current_handle().await?;
+        let key = reply.key();
+        let change = SessionChange::Runtime {
+            run_id: handle.run_id().ok_or("interaction reply requires a pinned execution")?.into(),
+            op: DurableChange::Interaction { change: Box::new(InteractionChange::Stage { id: id.clone(), reply: reply.clone() }) },
+        };
+        if let Err(error) = self.storage.change_summary(&self.id, change).await {
+            if let Some(result) = self.read_interaction(id).await?.and_then(|r| r.reply_result(&reply)) {
+                return Ok(result);
+            }
+            return match error {
+                StorageError::InteractionStage(InteractionStageError::Conflict) => Ok(Reply::Conflict),
+                StorageError::InteractionStage(InteractionStageError::Full) => Ok(Reply::StagingFull),
+                _ => Err(error.into()),
+            };
+        }
+        let notice = runtime::interaction_workflow::InteractionReplyRef { id: id.clone(), key };
+        let result = tokio::time::timeout(Duration::from_secs(30), handle.execute_update(
+            ChatSessionWorkflow::respond_interaction_ref, notice,
+            WorkflowExecuteUpdateOptions::builder().update_id(format!("interaction-reply:{id}:{key}")).build(),
+        )).await;
+        // The activity and its caller may lose an acknowledgment independently.
+        // Only the exact stored receipt may turn any of these cases into Accepted.
+        if let Some(result) = self.read_interaction(id).await?.and_then(|r| r.reply_result(&reply)) {
+            return Ok(result);
+        }
+        match result {
+            Ok(Err(error)) => Err(error.into()),
+            Ok(Ok(())) | Err(_) => Err("interaction reply is not acknowledged; retry the same response ID and body".into()),
+        }
+    }
+
     /// Read the text view and catch-up cursor atomically from the adapter.
     pub async fn snapshot_with_cursor(&self) -> EngineResult<SessionSnapshotWithCursor> {
         Ok(self.read_progress().await?.snapshot_with_cursor())

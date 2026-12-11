@@ -142,6 +142,14 @@ and resume after its matching high-water cursor. Event previews are bounded to
 2 KiB each and omit non-display content. The journal is not suitable for
 billing, audit retention or exact transcript reconstruction.
 
+For [durable tool interactions](../../docs/site/src/interactions.md), adapters
+commit the private record and its open/resolution event atomically. Events
+contain only the interaction ID, turn ID, and resolution outcome when available.
+Both cursor-bearing views include the current pending IDs. `read_interaction`
+can use the default document read or an indexed exact-turn read; it must also
+find the winning reply fingerprint on older settled turns. Upgrade readers and
+writers before using the new event kinds on a shared session.
+
 ## Stream contract
 
 `MessageStreamEvent` is transport-independent: it defines message start, ordered block start/delta/end, completion and failure. Events carry a stable message ID and contiguous sequence number. `MessageAccumulator` rejects invalid ordering/identity without changing its state. Raw partial tool-argument JSON is preview data, never an executable call; a malformed finished call becomes `InvalidToolCall`. A final completed `HistoryEntry` is authoritative, even when its content differs from the preview.

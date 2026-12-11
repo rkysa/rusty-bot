@@ -53,7 +53,7 @@ Implement `ToolAuthorizer` and register it using `Engine::with_tool_authorizer`.
 | `ToolPermission::Deny` | Do not run the tool. Save a sanitized error tied to the call ID. |
 | Check unavailable | Stop the turn without running the tool. This includes a timeout, panic, or mismatched worker configuration. |
 
-Pin the non-secret policy revision on new sessions. Existing sessions cannot silently acquire a different authorizer; enforce permissions at the backend too. Authorization is a per-call check, not a human approval prompt, a sandbox, or atomic revocation. A rewrite from middleware is validated and passes through the same check.
+Pin the non-secret policy revision on new sessions. Existing sessions cannot silently acquire a different authorizer; enforce permissions at the backend too. Authorization is a per-call check, not a human approval prompt, a sandbox, or atomic revocation. For an author-defined prompt, add a [durable tool interaction](interactions.md); the final arguments still pass through authorization. Ordinary middleware rewrites are also revalidated and authorized.
 
 ## Run independent tools in parallel
 

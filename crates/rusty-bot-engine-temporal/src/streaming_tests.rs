@@ -296,6 +296,7 @@ async fn streaming_roundtrip() {
                 recorded_tool_results: false,
                 runtime_pin: None,
                 bounded_admission: false,
+                interactions: false,
             },
             WorkflowStartOptions::new(server.task_queue.clone(), server.workflow_id.clone())
                 .execution_timeout(Duration::from_secs(120))
@@ -490,7 +491,7 @@ async fn tool_stream_roundtrip(multi: bool) {
         let handle = server.client.start_workflow(ChatSessionWorkflow::run, SessionInput {
                 workspace: None,
             session_id: server.workflow_id.clone(), idle_timeout_ms: 60_000, rollover: Default::default(), idle_deadline_ms: None,
-            activity_timeout_ms: 60_000, tools: vec![PingTool.spec()], max_tool_rounds: 8, tool_versions: versions, tool_requirements: Default::default(), tool_policy: Default::default(), context: None, tool_authorization: None, skill_catalog: None, multimodal_input: false, turn_controls: false, recorded_tool_results: false, runtime_pin:None, bounded_admission: false,
+            activity_timeout_ms: 60_000, tools: vec![PingTool.spec()], max_tool_rounds: 8, tool_versions: versions, tool_requirements: Default::default(), tool_policy: Default::default(), context: None, tool_authorization: None, skill_catalog: None, multimodal_input: false, turn_controls: false, recorded_tool_results: false, runtime_pin:None, bounded_admission: false, interactions: false,
         }, WorkflowStartOptions::new(server.task_queue.clone(), server.workflow_id.clone()).execution_timeout(Duration::from_secs(120)).build()).await.unwrap();
         worker.run_until(async {
             let update = handle.execute_update(ChatSessionWorkflow::send_message, "go".into(), WorkflowExecuteUpdateOptions::default());

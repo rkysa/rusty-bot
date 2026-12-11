@@ -109,6 +109,7 @@ impl AgentDefinition {
 
     fn validate(&self) -> EngineResult<()> {
         let c = &self.config;
+        c.validate_interactions()?;
         if self.version != 1 {
             return Err("unsupported agent definition version".into());
         }
@@ -228,6 +229,8 @@ pub(super) struct SessionConfiguration {
     pub runtime_base: Option<String>,
     pub provider: ProviderProfile,
     pub recorded_tool_results: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub interactions: bool,
     pub legacy_tools: Vec<ToolSpec>,
     pub legacy_versions: BTreeMap<String, String>,
     pub legacy_requirements: BTreeMap<String, WorkspaceRequirement>,
@@ -235,12 +238,24 @@ pub(super) struct SessionConfiguration {
 
 impl SessionConfiguration {
     pub(super) fn runtime_pin(&self) -> Option<String> {
-        self.runtime_base
-            .clone()
-            .map(|base| self.provider.pin(base))
+        self.runtime_base.clone().map(|mut base| {
+            if self.interactions {
+                let protocol = if base.starts_with("agent-v3-") { "agent-v3" } else { "agent-v2" };
+                base = format!("{protocol}-{:x}", Sha256::digest(format!("interactions-v1:{base}")));
+            }
+            self.provider.pin(base)
+        })
+    }
+
+    pub(super) fn validate_interactions(&self) -> EngineResult<()> {
+        if self.interactions && !(self.admission.is_some() && self.runtime_base.is_some() && self.recorded_tool_results) {
+            return Err("interactive tools require AgentRuntime and bounded admission".into());
+        }
+        Ok(())
     }
 
     pub(super) fn validate_binding(&self, stored: &StoredSession) -> EngineResult<()> {
+        self.validate_interactions()?;
         stored.validate_config()?;
         if stored.runtime_revision != self.runtime_pin() {
             return Err("session runtime revision differs".into());

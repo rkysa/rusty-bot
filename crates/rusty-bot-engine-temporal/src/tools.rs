@@ -37,19 +37,25 @@ impl jsonschema::Retrieve for NoExternalSchemas {
         Err("external schemas are not supported".into())
     }
 }
-fn validator(schema: &Value) -> Result<jsonschema::Validator, String> {
+pub(crate) fn validator(schema: &Value) -> Result<jsonschema::Validator, String> {
     if !schema.is_object() || schema.get("type") != Some(&Value::String("object".into())) {
         return Err("tool schema must be an object schema".into());
     }
+    reply_validator(schema).map_err(|_| "invalid or unsupported tool schema".into())
+}
+
+/// Unlike a model tool's arguments, a human reply can be any JSON value.
+pub(crate) fn reply_validator(schema: &Value) -> Result<jsonschema::Validator, String> {
     jsonschema::options()
         .with_retriever(NoExternalSchemas)
         .build(schema)
-        .map_err(|_| "invalid or unsupported tool schema".into())
+        .map_err(|_| "invalid or unsupported reply schema".into())
 }
 #[derive(Clone, Default)]
 pub(crate) struct Registry {
     tools: BTreeMap<String, (ToolSpec, String, WorkspaceRequirement, Arc<dyn Tool>)>,
     outputs: BTreeMap<String, (Value, Arc<jsonschema::Validator>)>,
+    interacting: std::collections::BTreeSet<String>,
     progress: Option<rusty_bot_workspace::OutputCallback>,
     progress_policy: Option<ToolProgressPolicy>,
     authorizer: Option<AuthorizerBinding>,
@@ -108,6 +114,9 @@ impl Registry {
                 registry
                     .outputs
                     .insert(spec.name.clone(), (schema, Arc::new(validator)));
+            }
+            if tool.interaction().is_some() {
+                registry.interacting.insert(spec.name.clone());
             }
             let version = tool.version().to_owned();
             if version.trim().is_empty() || version.len() > 128 {
@@ -205,6 +214,15 @@ impl Registry {
                 fields.join(", ")
             )
         })
+    }
+    pub(super) fn interacting(&self) -> &std::collections::BTreeSet<String> {
+        &self.interacting
+    }
+    pub(super) fn interactive_tool(&self, input: &ToolActivityInput) -> Option<&dyn rusty_bot_durable_tool::InteractiveTool> {
+        if !self.interacting.contains(&input.call.name) {
+            return None;
+        }
+        self.validated_tool(input)?.1.interaction()
     }
     pub fn specs(&self) -> Vec<ToolSpec> {
         self.tools.values().map(|(s, _, _, _)| s.clone()).collect()
@@ -376,6 +394,9 @@ impl Registry {
         cancel: CancellationToken,
         resolver: Option<&dyn rusty_bot_workspace::WorkspaceResolver>,
     ) -> Result<ToolOutput, ()> {
+        if self.interacting.contains(&input.call.name) {
+            return Ok(ToolOutput::safe_error("Tool requires guarded preparation"));
+        }
         let progress = self.progress_for(&input.call.name, true, None);
         self.execute_bounded(input, cancel, resolver, false, progress)
             .await

@@ -31,6 +31,7 @@ pub(super) struct WorkerServices {
     pub multimodal_input: bool,
     pub agent_runtime: Option<AgentRuntime>,
     pub runtime_pin: Option<String>,
+    pub bounded_admission: bool,
 }
 
 impl WorkerHost {
@@ -40,6 +41,9 @@ impl WorkerHost {
             options.deployment_options = deployment.worker_options();
         }
         let services = &self.services;
+        if !services.registry.interacting().is_empty() && (!services.bounded_admission || services.agent_runtime.is_none()) {
+            return Err("interactive tools require AgentRuntime and bounded admission".into());
+        }
         let model = || {
             LlmActivities::with_storage(services.provider.clone(), services.storage.clone())
                 .with_context(services.context.clone())

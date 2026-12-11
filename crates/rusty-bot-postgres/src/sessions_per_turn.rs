@@ -3,8 +3,9 @@
 use crate::session_history::{index_initial, index_settled};
 use crate::sessions::{backend, invalid_session_data};
 use rusty_bot_session::{
-    ChatHistory, ContextCutEnd, ContextSettings, HistoryEntry, LatestSession, ModelTranscript,
-    RequestTurn, SessionBranch, SessionChange, SessionMutationFacts, StorageError, StorageResult,
+    ChatHistory, ContextCutEnd, ContextSettings, HistoryEntry, InteractionId, InteractionRecord,
+    LatestSession, ModelTranscript, RequestTurn, SessionBranch, SessionChange, SessionMutationFacts,
+    StorageError, StorageResult,
     StoredSession, StoredTurn,
 };
 use serde::{Deserialize, Serialize};
@@ -159,6 +160,20 @@ impl PerTurnHead {
             );
         }
         Ok(self.head.into())
+    }
+
+    pub(super) async fn interaction(
+        &self,
+        conn: &mut PgConnection,
+        interaction: &InteractionId,
+    ) -> StorageResult<Option<InteractionRecord>> {
+        if !interaction.matches_workflow(&self.head.workflow_id)
+            || self.last().is_none_or(|last| interaction.turn_id() > last as u64)
+        {
+            return Ok(None);
+        }
+        Ok(fetch_turn(conn, &self.head.config.id, db_id(interaction.turn_id())?).await?
+            .and_then(|turn| turn.durable.interactions.get(interaction).cloned()))
     }
 
     pub(super) async fn request(

@@ -1,6 +1,7 @@
 //! Atomic storage transitions for reference-only executions. An ordinal identifies a call
 //! in an immutable assistant plan; arrival order never determines transcript order.
 use super::*;
+use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StagedInput {
@@ -37,6 +38,8 @@ pub struct DurableTurn {
     /// Present only for the opt-in reliability protocol.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reliability: Option<Box<crate::ReliabilityTurn>>,
+    #[serde(default, skip_serializing_if = "TurnInteractions::is_empty")]
+    pub interactions: TurnInteractions,
 }
 impl DurableTurn {
     pub fn is_empty(&self) -> bool {
@@ -78,10 +81,20 @@ pub enum DurableChange {
         turn: u64,
         change: Box<crate::ReliabilityChange>,
     },
+    Interaction {
+        change: Box<InteractionChange>,
+    },
     Allow {
         turn: u64,
         plan: usize,
         ordinal: usize,
+    },
+    /// Effective arguments for a guarded prepared call without reliability middleware.
+    PreparedAllow {
+        turn: u64,
+        plan: usize,
+        ordinal: usize,
+        arguments: Box<Value>,
     },
     Start {
         turn: u64,
@@ -95,6 +108,13 @@ pub enum DurableChange {
         text: String,
     },
     Receipt {
+        turn: u64,
+        plan: usize,
+        ordinal: usize,
+        entry: Box<HistoryEntry>,
+    },
+    /// A conversational result, without writing an effect start or receipt.
+    Observation {
         turn: u64,
         plan: usize,
         ordinal: usize,
@@ -300,7 +320,10 @@ impl StoredSession {
             }
             _ => {}
         }
-        self.event_journal.reserve_sequences(1)?;
+        let may_close_interaction = matches!(op, Stop { .. })
+            || matches!(op, Reliability { change, .. } if matches!(change.as_ref(), crate::ReliabilityChange::Fail { .. }));
+        let pending = self.turns.last().is_some_and(|t| t.durable.interactions.pending_id().is_some());
+        self.event_journal.reserve_sequences(1 + usize::from(may_close_interaction && pending))?;
         let t = self
             .turns
             .last_mut()
@@ -309,6 +332,9 @@ impl StoredSession {
         let event = match op {
             Reliability { turn, change } if t.id == *turn && revision.starts_with("agent-v3-") => {
                 crate::reliability::apply(t, change)?
+            }
+            Interaction { change } if self.request_queue.is_some() => {
+                crate::interaction::apply(t, &self.workflow_id, change)?
             }
             Context {
                 turn,
@@ -393,6 +419,7 @@ impl StoredSession {
                 plan,
                 ordinal,
             }
+            | PreparedAllow { turn, plan, ordinal, .. }
             | Start {
                 turn,
                 plan,
@@ -404,12 +431,8 @@ impl StoredSession {
                 ordinal,
                 ..
             }
-            | Receipt {
-                turn,
-                plan,
-                ordinal,
-                ..
-            } if t.id == *turn => {
+            | Receipt { turn, plan, ordinal, .. }
+            | Observation { turn, plan, ordinal, .. } if t.id == *turn => {
                 let slot = plan
                     .checked_add(1)
                     .and_then(|i| i.checked_add(*ordinal))
@@ -417,7 +440,7 @@ impl StoredSession {
                 let call = t.planned_call(*plan, *ordinal).ok_or_else(conflict)?;
                 if let Some(old) = t.receipt(slot) {
                     return match op {
-                        Receipt { entry, .. } if old == entry.as_ref() => Ok(()),
+                        Receipt { entry, .. } | Observation { entry, .. } if old == entry.as_ref() => Ok(()),
                         _ => Err(conflict()),
                     };
                 }
@@ -428,9 +451,23 @@ impl StoredSession {
                 {
                     return Err(conflict());
                 }
+                if t.durable.interactions.pending_at(*plan, *ordinal) {
+                    return Err(conflict());
+                }
                 let tool = EventToolReference::new(&call.id, &call.name);
                 match op {
                     Allow { .. } => {
+                        t.durable.allowed.insert(slot);
+                        None
+                    }
+                    PreparedAllow { arguments, .. } => {
+                        if self.request_queue.is_none() || t.durable.reliability.is_some()
+                            || t.durable.running.contains(&slot)
+                            || (t.durable.allowed.contains(&slot) && t.durable.interactions.prepared_arguments(slot).is_none())
+                        {
+                            return Err(conflict());
+                        }
+                        t.durable.interactions.allow_prepared(*plan, *ordinal, slot, arguments)?;
                         t.durable.allowed.insert(slot);
                         None
                     }
@@ -455,8 +492,15 @@ impl StoredSession {
                             preview,
                         })
                     }
-                    Receipt { entry, .. } => {
-                        if !matches!(&entry.message,ConversationMessage::Tool{call_id,name,is_error,..} if call_id==&call.id && name==&call.name && (*is_error || t.durable.running.contains(&slot)))
+                    Receipt { entry, .. } | Observation { entry, .. } => {
+                        let observation = matches!(op, Observation { .. });
+                        if observation && (self.request_queue.is_none() || t.durable.allowed.contains(&slot)
+                            || t.durable.running.contains(&slot)
+                            || entry.metadata.get("rusty_bot.effect").and_then(Value::as_str) != Some("not_executed"))
+                        {
+                            return Err(conflict());
+                        }
+                        if !matches!(&entry.message,ConversationMessage::Tool{call_id,name,is_error,..} if call_id==&call.id && name==&call.name && (observation || *is_error || t.durable.running.contains(&slot)))
                             || entry.id != format!("turn:{turn}:step:{slot}")
                             || entry.turn_id != Some(*turn)
                             || entry.status != MessageStatus::Completed
@@ -468,6 +512,7 @@ impl StoredSession {
                         t.durable.allowed.remove(&slot);
                         t.durable.running.remove(&slot);
                         t.durable.previews.remove(&slot);
+                        t.durable.interactions.receipt_committed(*plan, *ordinal, slot);
                         t.durable.receipts.insert(slot, *entry.clone());
                         while let Some(next) = t.durable.receipts.remove(&t.steps.len()) {
                             t.steps.push(next);
@@ -485,6 +530,9 @@ impl StoredSession {
             self.working_set.clear();
         }
         if let Some(event) = event {
+            if matches!(&event, SessionEventKind::TurnFinished { .. }) {
+                t.durable.interactions.finish(&mut self.event_journal);
+            }
             self.event_journal.push(event);
         }
         Ok(())

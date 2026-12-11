@@ -22,7 +22,7 @@ pub async fn verify(
     second: &dyn SessionStorage,
     id: &str,
 ) -> Result<(), ConformanceError> {
-    const PIN: &str = "agent-v3-conformance";
+    const PIN: &str = "agent-v2-conformance";
     const RUN: &str = "first-run";
     const NEXT: &str = "next-run";
     const REQUEST: &str = "test-request";
@@ -161,19 +161,156 @@ pub async fn verify(
         },
     )
     .await?;
+    let interaction_id = InteractionId::for_slot(&workflow, 1, 0, 0, 1);
+    let interaction = |change| {
+        op(
+            RUN,
+            DurableChange::Interaction {
+                change: Box::new(change),
+            },
+        )
+    };
+    let open = interaction(InteractionChange::Open {
+        id: interaction_id.clone(),
+        started_ms: 100,
+        request: InteractionRequest::new(
+            "test.form",
+            serde_json::json!({"label":"Approve order"}),
+            true.into(),
+            std::time::Duration::from_millis(500),
+        )
+        .map_err(|_| ConformanceError::Contract("invalid interaction fixture"))?,
+        arguments: serde_json::json!({"quantity":50}),
+        checkpoint: serde_json::json!("private-checkpoint"),
+    });
+    let before = expected.history_with_cursor().cursor;
+    change(second, &mut expected, open.clone()).await?;
+    change(first, &mut expected, open).await?;
+    let read = second.read(id).await?.history_with_cursor();
+    ensure(
+        read.pending_interactions == [interaction_id.clone()],
+        "missing pending interaction in read baseline",
+    )?;
+    let reply_a =
+        StagedInteractionReply::new("reply-a", serde_json::json!("private-answer-a")).unwrap();
+    let reply_b =
+        StagedInteractionReply::new("reply-b", serde_json::json!("private-answer-b")).unwrap();
+    let stage = |reply| {
+        interaction(InteractionChange::Stage {
+            id: interaction_id.clone(),
+            reply,
+        })
+    };
+    change(first, &mut expected, stage(reply_a.clone())).await?;
+    change(second, &mut expected, stage(reply_b.clone())).await?;
+    let different =
+        StagedInteractionReply::new("reply-a", serde_json::json!("different answer")).unwrap();
+    ensure(
+        matches!(
+            second.change_summary(id, stage(different)).await,
+            Err(StorageError::InteractionStage(
+                InteractionStageError::Conflict
+            ))
+        ),
+        "a staged response ID was reused with another body",
+    )?;
+    for n in 2..MAX_STAGED_INTERACTION_REPLIES {
+        let reply = StagedInteractionReply::new(&format!("extra-{n}"), true.into()).unwrap();
+        change(first, &mut expected, stage(reply)).await?;
+    }
+    let extra = StagedInteractionReply::new("one-too-many", true.into()).unwrap();
+    ensure(
+        matches!(
+            second.change_summary(id, stage(extra)).await,
+            Err(StorageError::InteractionStage(InteractionStageError::Full))
+        ),
+        "the staging cap was not enforced",
+    )?;
+    change(second, &mut expected, stage(reply_a.clone())).await?;
+    let answer = |key| {
+        interaction(InteractionChange::Resolve {
+            id: interaction_id.clone(),
+            now_ms: 120,
+            resolution: InteractionResolution::Answer(key),
+        })
+    };
+    let early_expiry = interaction(InteractionChange::Resolve {
+        id: interaction_id.clone(),
+        now_ms: 599,
+        resolution: InteractionResolution::Expire,
+    });
+    ensure(
+        matches!(
+            first.change_summary(id, early_expiry).await,
+            Err(StorageError::Conflict(_))
+        ),
+        "an interaction expired before its deadline",
+    )?;
+    let late_answer = interaction(InteractionChange::Resolve {
+        id: interaction_id.clone(),
+        now_ms: 600,
+        resolution: InteractionResolution::Answer(reply_a.key()),
+    });
+    ensure(
+        matches!(
+            second.change_summary(id, late_answer).await,
+            Err(StorageError::Conflict(_))
+        ),
+        "an answer was accepted at the deadline",
+    )?;
+    let (a, b) = tokio::join!(
+        first.change_summary(id, answer(reply_a.key())),
+        second.change_summary(id, answer(reply_b.key()))
+    );
+    let winner = match (a, b) {
+        (Ok(_), Err(StorageError::Conflict(_))) => &reply_a,
+        (Err(StorageError::Conflict(_)), Ok(_)) => &reply_b,
+        (Err(error), _) | (_, Err(error)) => return Err(error.into()),
+        _ => {
+            return Err(ConformanceError::Contract(
+                "two replies became the authoritative answer",
+            ))
+        }
+    };
+    expected.apply(&answer(winner.key()))?;
+    change(second, &mut expected, answer(winner.key())).await?;
+    let record = first.read_interaction(id, &interaction_id).await?;
+    ensure(
+        record.as_ref().and_then(|r| r.reply_result(winner))
+            == Some(InteractionReplyResult::Accepted),
+        "missing exact reply acknowledgment",
+    )?;
+    let page = second.poll_events(id, &workflow, Some(&before), 4).await?;
+    ensure(
+        matches!(page, SessionEvents::Page(page) if matches!(&page.events[..],
+        [SessionEvent { kind: SessionEventKind::InteractionOpened { interaction_id: open, .. }, .. },
+         SessionEvent { kind: SessionEventKind::InteractionResolved { interaction_id: resolved, outcome: InteractionOutcome::Answered, .. }, .. }]
+        if open == &interaction_id && resolved == &interaction_id)),
+        "interaction did not commit exactly one open and one resolution event",
+    )?;
     change(
         second,
         &mut expected,
         op(
             RUN,
-            DurableChange::Allow {
+            DurableChange::PreparedAllow {
                 turn: 1,
                 plan: 0,
                 ordinal: 0,
+                arguments: Box::new(serde_json::json!({"quantity":50})),
             },
         ),
     )
     .await?;
+    ensure(
+        second
+            .read_interaction(id, &interaction_id)
+            .await?
+            .as_ref()
+            .and_then(InteractionRecord::continuation)
+            .is_none(),
+        "private preparation retained after admission",
+    )?;
     let start = op(
         RUN,
         DurableChange::Start {
@@ -277,6 +414,22 @@ pub async fn verify(
     ensure(
         request.workflow_id == workflow && request.turn.as_ref() == expected.request_turn(REQUEST),
         "exact request projection disagrees with canonical state",
+    )?;
+    ensure(
+        first
+            .read_interaction(id, &interaction_id)
+            .await?
+            .as_ref()
+            .and_then(|r| r.reply_result(winner))
+            == Some(InteractionReplyResult::Accepted),
+        "run closure or claim lost the settled reply acknowledgment",
+    )?;
+    ensure(
+        second
+            .read_interaction(id, &InteractionId::for_slot("unrelated", 1, 0, 0, 1))
+            .await?
+            .is_none(),
+        "an interaction read ignored its logical session scope",
     )?;
     let latest = second.read_latest(id).await?;
     ensure(

@@ -255,6 +255,7 @@ async fn temporal_roundtrip() {
                 recorded_tool_results: false,
                 runtime_pin: None,
                 bounded_admission: false,
+                interactions: false,
             },
             WorkflowStartOptions::new(server.task_queue.clone(), server.workflow_id.clone())
                 .execution_timeout(Duration::from_secs(120))

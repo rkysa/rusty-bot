@@ -18,6 +18,7 @@
 # Tools and workspaces
 
 - [Register and authorize tools](tools.md)
+- [Durable tool interactions](interactions.md)
 - [Workspace backends and built-in tools](workspaces.md)
 - [Object and artifact I/O](objects.md)
 - [Isolated JavaScript eval](eval.md)

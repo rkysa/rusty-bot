@@ -1,15 +1,42 @@
 use super::*;
 use crate::authorization::{AuthorizationOutcome, AuthorizedToolInput};
 use crate::tool_progress::PROGRESS_INTERVAL;
+use rusty_bot_session::LatestSession;
+mod prepare;
+
+#[derive(Clone, Copy)]
+struct EffectGate<'a> {
+    config: &'a AgentRuntime,
+    step: &'a Step,
+    latest: &'a LatestSession,
+    turn: &'a StoredTurn,
+    cancel: &'a CancellationToken,
+}
 
 enum ReceiptFacts {
     NotExecuted,
     InvalidArguments,
+    Observation,
     Executed {
         success: bool,
         revision: Option<String>,
         retried: bool,
     },
+}
+
+#[derive(Clone, Copy)]
+enum Presentation {
+    LegacyEffect,
+    GuardedEffect,
+    Observation,
+}
+impl Presentation {
+    fn withheld(self) -> &'static str {
+        match self {
+            Self::Observation => "Tool preparation result withheld; tool was not executed",
+            _ => "Tool ran; result withheld. Do not repeat the action.",
+        }
+    }
 }
 
 /// A serial tool is a barrier even when adjacent calls are parallel-safe.
@@ -33,22 +60,21 @@ impl RuntimeActivities {
         start: Slot,
         cancel: CancellationToken,
     ) -> Result<Vec<bool>, ActivityError> {
+        let latest = self.latest(ctx, &start.step.scope).await?;
+        self.preflight_window(ctx, start, &latest, cancel).await
+    }
+
+    async fn preflight_window(
+        &self, ctx: &ActivityContext, start: Slot, l: &LatestSession, cancel: CancellationToken,
+    ) -> Result<Vec<bool>, ActivityError> {
         let s = &start.step;
         let cfg = self.config(&s.scope.pin)?;
-        let l = self.latest(ctx, &s.scope).await?;
-        let t = l
-            .turn
-            .filter(|t| t.id == s.turn && t.result.is_none())
-            .ok_or_else(fault)?;
+        let t = l.turn.as_ref().filter(|t| t.id == s.turn && t.result.is_none()).ok_or_else(fault)?;
         let plan = t.steps.get(s.plan).ok_or_else(fault)?;
-        let calls = plan.message.tool_calls().skip(start.ordinal);
-        let len = window(
-            plan.message
-                .tool_calls()
-                .skip(start.ordinal)
-                .map(|c| c.name.as_str()),
-            cfg,
-        );
+        let calls = || plan.message.tool_calls().skip(start.ordinal);
+        // An interactive call is a barrier regardless of parallel registration.
+        let interactive = self.tools.registry.interacting();
+        let len = window(calls().take_while(|c| !interactive.contains(&c.name)).map(|c| c.name.as_str()), cfg);
         if len == 0 {
             return Err(fault());
         }
@@ -66,7 +92,7 @@ impl RuntimeActivities {
             .as_deref()
             .map(|r| r.operation_keys.clone())
             .unwrap_or_default();
-        for (i, call) in calls.take(len).enumerate() {
+        for (i, call) in calls().take(len).enumerate() {
             if cancel.is_cancelled() {
                 return Err(fault());
             }
@@ -100,75 +126,11 @@ impl RuntimeActivities {
             let invalid_arguments = denied.is_some()
                 && allowed_by_step
                 && advertised.iter().any(|spec| spec.name == call.name);
-            if let Some(p) = &cfg.reliability
-                && denied.is_none()
-            {
-                let b = decisions::Boundary {
-                    session: &s.scope.session,
-                    workflow: &l.workflow_id,
-                    store: self.tools.storage.as_ref(),
-                    turn: &t,
-                    cancel: &cancel,
-                };
-                for layer in &p.layers {
-                    let context = b.context(layer, t.working_set().ok_or_else(fault)?);
-                    match p
-                        .invoke(
-                            &cancel,
-                            layer.implementation.before_tool(&context, &input.call),
-                        )
-                        .await
-                        .map_err(|_| fault())?
-                    {
-                        ToolGate::Pass => {}
-                        ToolGate::Deny(reason) => {
-                            denied = Some(EventPreview::text(&reason).text);
-                            break;
-                        }
-                        ToolGate::Arguments(args) => {
-                            input.call.arguments = args;
-                            if let Some(reason) = self.tools.registry.invalid_arguments(&input) {
-                                denied = Some(reason);
-                                break;
-                            }
-                        }
-                    }
-                }
+            if denied.is_none() {
+                denied = self.check_tool_gate(EffectGate { config: cfg, step: s, latest: l, turn: t, cancel: &cancel }, &mut input, false).await?;
             }
             let effective =
                 (input.call.arguments != call.arguments).then(|| input.call.arguments.clone());
-            if denied.is_none()
-                && let Some(h) = &cfg.hooks
-                && guarded(h.preflight(&input.call))
-                    .await
-                    .map_err(|_| fault())?
-                    == ToolPermission::Deny
-            {
-                denied = Some("Tool preflight denied".into());
-            }
-            if denied.is_none()
-                && let Some(revision) = &l.tool_authorization
-            {
-                match self
-                    .tools
-                    .registry
-                    .authorize(
-                        &AuthorizedToolInput {
-                            tool: input.clone(),
-                            revision: revision.clone(),
-                            request_id: t.request_id.clone(),
-                        },
-                        cancel.clone(),
-                    )
-                    .await
-                {
-                    AuthorizationOutcome::Decision(ToolPermission::Allow) => {}
-                    AuthorizationOutcome::Decision(ToolPermission::Deny) => {
-                        denied = Some("Tool authorization denied".into())
-                    }
-                    _ => return Err(fault()),
-                }
-            }
             let key = if cfg.reliability.is_some() && denied.is_none() {
                 self.tools
                     .registry
@@ -234,6 +196,53 @@ impl RuntimeActivities {
         }
         Ok(decisions)
     }
+
+    /// Tentative input may be rewritten before preparation. Once a tool
+    /// returns exact prepared arguments, every policy may veto but not edit.
+    async fn check_tool_gate(
+        &self, gate: EffectGate<'_>, input: &mut ToolActivityInput, exact: bool,
+    ) -> Result<Option<String>, ActivityError> {
+        let EffectGate { config, step, latest, turn, cancel } = gate;
+        if let Some(p) = &config.reliability {
+            let b = decisions::Boundary {
+                session: &step.scope.session, workflow: &latest.workflow_id,
+                store: self.tools.storage.as_ref(), turn, cancel,
+            };
+            for layer in &p.layers {
+                let context = b.context(layer, turn.working_set().ok_or_else(fault)?);
+                match p.invoke(cancel, layer.implementation.before_tool(&context, &input.call))
+                    .await.map_err(|_| fault())? {
+                    ToolGate::Pass => {}
+                    ToolGate::Deny(reason) => return Ok(Some(EventPreview::text(&reason).text)),
+                    ToolGate::Arguments(args) => {
+                        if exact && args != input.call.arguments {
+                            return Ok(Some("Policy would change the prepared action; it was not executed".into()));
+                        }
+                        input.call.arguments = args;
+                        if let Some(reason) = self.tools.registry.invalid_arguments(input) {
+                            return Ok(Some(reason));
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(h) = &config.hooks
+            && guarded(h.preflight(&input.call)).await.map_err(|_| fault())? == ToolPermission::Deny
+        {
+            return Ok(Some("Tool preflight denied".into()));
+        }
+        if let Some(revision) = &latest.tool_authorization {
+            match self.tools.registry.authorize(&AuthorizedToolInput {
+                tool: input.clone(), revision: revision.clone(), request_id: turn.request_id.clone(),
+            }, cancel.clone()).await {
+                AuthorizationOutcome::Decision(ToolPermission::Allow) => {}
+                AuthorizationOutcome::Decision(ToolPermission::Deny) => return Ok(Some("Tool authorization denied".into())),
+                _ => return Err(fault()),
+            }
+        }
+        Ok(None)
+    }
+
     fn tool_input(
         &self,
         s: &Step,
@@ -270,7 +279,8 @@ impl RuntimeActivities {
             call,
             output,
         ));
-        if self.config(&s.scope.pin)?.reliability.is_some() {
+        let observation = matches!(facts, ReceiptFacts::Observation);
+        if observation || self.config(&s.scope.pin)?.reliability.is_some() {
             entry.metadata.insert(
                 "rusty_bot.effect".into(),
                 serde_json::json!(if matches!(facts, ReceiptFacts::Executed { .. }) {
@@ -322,11 +332,10 @@ impl RuntimeActivities {
                 serde_json::json!(names),
             );
         }
-        let op = D::Receipt {
-            turn: s.turn,
-            plan: s.plan,
-            ordinal,
-            entry,
+        let op = if observation {
+            D::Observation { turn: s.turn, plan: s.plan, ordinal, entry }
+        } else {
+            D::Receipt { turn: s.turn, plan: s.plan, ordinal, entry }
         };
         let change = SessionChange::Runtime {
             run_id: ctx.info().workflow_run_id.clone().ok_or_else(fault)?,
@@ -337,6 +346,10 @@ impl RuntimeActivities {
                 self.tools.storage.as_ref(), &s.scope.session, change, settlement,
             )
             .await;
+        }
+        if observation {
+            return self.tools.storage.change_summary(&s.scope.session, change).await
+                .map(|_| ()).map_err(persistence::settlement_error);
         }
         // Legacy Activities keep their existing bounded retry behavior.
         for attempt in 0..3 {
@@ -360,7 +373,7 @@ impl RuntimeActivities {
         let s = &slot.step;
         let l = self.latest(ctx, &s.scope).await?;
         let t = l
-            .turn
+            .turn.as_ref()
             .filter(|t| t.id == s.turn && t.result.is_none())
             .ok_or_else(fault)?;
         let mut call = t
@@ -371,15 +384,14 @@ impl RuntimeActivities {
         if t.receipt(index).is_some() {
             return Ok(());
         }
-        if let Some(args) = t
-            .durable
-            .reliability
-            .as_ref()
-            .and_then(|r| r.effective_arguments.get(&index))
-        {
+        let effective = t.durable.reliability.as_ref().and_then(|r| r.effective_arguments.get(&index))
+            .or_else(|| t.durable.interactions.prepared_arguments(index));
+        if let Some(args) = effective {
             call.arguments = args.clone();
         }
-        if !t.durable.allowed.contains(&index) {
+        if !t.durable.allowed.contains(&index)
+            || (self.tools.registry.interacting().contains(&call.name) && (settlement.is_none() || effective.is_none()))
+        {
             return Err(fault());
         }
         self.write(
@@ -401,7 +413,7 @@ impl RuntimeActivities {
             && cfg.reliability.as_ref().is_none_or(|p| p.layers.is_empty());
         let progress = registry.progress_for(&call.name, allow_legacy, Some(tx));
         let observe_progress = progress.is_some();
-        let input = self.tool_input(s, call.clone(), l.workspace);
+        let input = self.tool_input(s, call.clone(), l.workspace.clone());
         let retry_transient = cfg
             .reliability
             .as_ref()
@@ -433,7 +445,7 @@ impl RuntimeActivities {
         };
         // A preview write is best effort. An unavailable preview sink must not
         // stop polling the effect or delay marking its acknowledged result.
-        let (mut output, retried) = tokio::select! {
+        let (output, retried) = tokio::select! {
             biased;
             result = work => result.map_err(|_| fault())?,
             () = previews => unreachable!("preview loop does not complete"),
@@ -457,27 +469,39 @@ impl RuntimeActivities {
             revision,
             retried,
         };
+        let gate = EffectGate { config: cfg, step: s, latest: &l, turn: t, cancel: &presentation_cancel };
+        let presentation = if settlement.is_some() { Presentation::GuardedEffect } else { Presentation::LegacyEffect };
+        let output = self.present_result(gate, &call, output, presentation).await;
+        self.record(ctx, s, slot.ordinal, call, (output, facts), settlement.as_ref()).await
+    }
+
+    async fn present_result(
+        &self, gate: EffectGate<'_>, call: &ToolInvocation, mut output: ToolOutput, presentation: Presentation,
+    ) -> ToolOutput {
+        let EffectGate { config: cfg, step: s, latest, turn, cancel } = gate;
+        let registry = &self.tools.registry;
         if let Some(p) = &cfg.reliability {
-            if original_failed && !output.is_error {
+            if !output.is_error && !registry.validate_result(&call.name, &output) {
                 output =
                     ToolOutput::safe_error("Tool result does not match its declared output schema");
             }
             let b = decisions::Boundary {
                 session: &s.scope.session,
-                workflow: &l.workflow_id,
+                workflow: &latest.workflow_id,
                 store: self.tools.storage.as_ref(),
-                turn: &t,
-                cancel: &presentation_cancel,
+                turn,
+                cancel,
+            };
+            let Some(working_set) = turn.working_set() else {
+                return ToolOutput::safe_error("Tool result could not be presented");
             };
             for layer in p.layers.iter().rev() {
-                let context = b.context(layer, t.working_set().ok_or_else(fault)?);
+                let context = b.context(layer, working_set);
                 let was_error = output.is_error;
                 match p
                     .invoke(
-                        &presentation_cancel,
-                        layer
-                            .implementation
-                            .present_tool_result(&context, &call, output),
+                        cancel,
+                        layer.implementation.present_tool_result(&context, call, output),
                     )
                     .await
                 {
@@ -486,9 +510,7 @@ impl RuntimeActivities {
                         output = safe;
                     }
                     Err(_) => {
-                        output = ToolOutput::safe_error(
-                            "Tool ran; result withheld. Do not repeat the action.",
-                        );
+                        output = ToolOutput::safe_error(presentation.withheld());
                         break;
                     }
                 }
@@ -498,24 +520,24 @@ impl RuntimeActivities {
             let was_error = output.is_error;
             // The underlying effect is acknowledged even if presentation fails. Never
             // publish an unfiltered result or imply that the effect should run again.
-            let present = guarded(h.tool_result(&call, output));
-            let presented = if settlement.is_some() {
+            let present = guarded(h.tool_result(call, output));
+            let presented = if !matches!(presentation, Presentation::LegacyEffect) {
                 tokio::time::timeout(Duration::from_secs(5), present).await.unwrap_or(Err(HookError))
             } else {
                 present.await
             };
-            output = presented.unwrap_or_else(|_| {
-                ToolOutput::safe_error(
-                    "Tool ran; its result could not be presented. Do not repeat the action.",
-                )
-            });
+            output = presented.unwrap_or_else(|_| ToolOutput::safe_error(if matches!(presentation, Presentation::Observation) {
+                presentation.withheld()
+            } else {
+                "Tool ran; its result could not be presented. Do not repeat the action."
+            }));
             output.is_error |= was_error;
         }
         if !registry.validate_result(&call.name, &output) {
             output =
                 ToolOutput::safe_error("Tool result does not match its declared output schema");
         }
-        self.record(ctx, s, slot.ordinal, call, (output, facts), settlement.as_ref()).await
+        output
     }
 }
 #[cfg(test)]

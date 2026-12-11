@@ -41,6 +41,7 @@ async fn execute_admitted(
     // Preserve the command stream of already-recorded bounded turns. Unbounded
     // and legacy sessions keep their original activity names and options.
     let guarded = bounded && ctx.patched("rusty-bot-guarded-settlement-v1");
+    let interactions = guarded && ctx.state(|s| s.input.interactions);
     let reliable = step.scope.pin.starts_with("agent-v3-");
     let mut failed_target = None;
     let outcome = 'rounds: loop {
@@ -101,25 +102,16 @@ async fn execute_admitted(
         };
         let mut start = 0;
         while start < count {
-            let Some(opts) =
-                turn_control::work_options(ctx, activity_options(policy.validation_timeout_ms()))
-            else {
-                break 'rounds Err(ModelError::cancelled());
+            let slot = Slot { step: step.clone(), ordinal: start };
+            let decisions = if interactions {
+                Box::pin(interaction_workflow::prepare_window(ctx, slot, policy.validation_timeout_ms())).await.ok()
+            } else {
+                let Some(opts) = turn_control::work_options(ctx, activity_options(policy.validation_timeout_ms()))
+                else { break 'rounds Err(ModelError::cancelled()); };
+                turn_control::wait_for_work(ctx, ctx.execute_activity(RuntimeActivities::preflight, slot, opts)).await.ok()
             };
-            let decisions = match turn_control::wait_for_work(
-                ctx,
-                ctx.execute_activity(
-                    RuntimeActivities::preflight,
-                    Slot {
-                        step: step.clone(),
-                        ordinal: start,
-                    },
-                    opts,
-                ),
-            )
-            .await
-            {
-                Ok(d) if !d.is_empty() && d.len() <= 32 && d.len() <= count - start => d,
+            let decisions = match decisions {
+                Some(d) if !d.is_empty() && d.len() <= 32 && d.len() <= count - start => d,
                 _ => {
                     let e = ModelError::new(
                         ModelErrorKind::Permission,
@@ -291,6 +283,7 @@ pub(crate) async fn submit(
             s.settled_turns += 1;
         }
         s.active_turn = None;
+        s.interaction_wait = None;
     });
     result
 }

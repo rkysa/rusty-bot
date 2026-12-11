@@ -12,6 +12,7 @@ This lists the capabilities in the current Rusty Bot source. Each row links to t
 | Workflow rollover and upgrades | [Rollover and replay](operations.md#rollover-and-safe-upgrades) |
 | Temporal connections | [Connect securely](operations.md#connect-to-temporal) |
 | Reconnectable progress | [Build a reconnecting client](turns.md#reconnect-to-progress) |
+| Durable tool interactions | [Ask and resume before an effect](interactions.md) |
 | Large inputs and results | [Storage-backed payloads](turns.md#large-inputs-and-results) |
 | Long-conversation context | [Budgeting and compaction](context.md#choose-a-context-policy) |
 | Project instructions and templates | [Project instructions](context.md#add-project-instructions), [prompt templates](messages.md#render-reusable-prompts) |

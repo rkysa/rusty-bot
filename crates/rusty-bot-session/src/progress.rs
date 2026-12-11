@@ -1,7 +1,7 @@
 //! Bounded, durable display events, committed with the transcript rather than
 //! reconstructed from Workflow history or live Signals.
 use super::{
-    visible_text_parts, ChatHistory, ConversationMessage, HistoryEntry, SessionSnapshot,
+    visible_text_parts, ChatHistory, ConversationMessage, HistoryEntry, InteractionId, InteractionOutcome, SessionSnapshot,
     StorageError, StorageResult, StoredSession, StoredTurn, TurnStopReason,
 };
 use serde::{Deserialize, Serialize};
@@ -62,6 +62,8 @@ pub struct SessionSnapshotWithCursor {
     /// Reconnect baseline, even if the start event has aged out of the journal.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub running_tools: Vec<RunningTool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_interactions: Vec<InteractionId>,
     /// Last turn's durable v3 failure, even if its terminal event has expired.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<rusty_bot_messages::ModelError>,
@@ -78,6 +80,8 @@ pub struct RunningTool {
 pub struct SessionHistoryWithCursor {
     pub history: ChatHistory,
     pub cursor: SessionEventCursor,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_interactions: Vec<InteractionId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -252,6 +256,16 @@ pub enum SessionEventKind {
         is_error: bool,
         preview: EventPreview,
     },
+    /// Fetch the display request by ID. The event contains no private body.
+    InteractionOpened {
+        turn_id: u64,
+        interaction_id: InteractionId,
+    },
+    InteractionResolved {
+        turn_id: u64,
+        interaction_id: InteractionId,
+        outcome: InteractionOutcome,
+    },
     TurnFinished {
         turn_id: u64,
         outcome: SessionEventOutcome,
@@ -363,6 +377,7 @@ impl StoredSession {
     pub fn snapshot_with_cursor(&self) -> SessionSnapshotWithCursor {
         SessionSnapshotWithCursor {
             snapshot: self.snapshot(),
+            pending_interactions: self.pending_interactions(),
             failure: self
                 .turns
                 .last()
@@ -402,6 +417,7 @@ impl StoredSession {
     pub fn history_with_cursor(&self) -> SessionHistoryWithCursor {
         SessionHistoryWithCursor {
             history: self.history(),
+            pending_interactions: self.pending_interactions(),
             cursor: SessionEventCursor::new(&self.workflow_id, self.event_journal.latest()),
         }
     }

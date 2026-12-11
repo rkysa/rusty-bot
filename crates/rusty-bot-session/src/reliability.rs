@@ -273,6 +273,7 @@ pub(crate) fn apply(
                 .and_then(|r| r.requests.get(&step.id))
                 .ok_or_else(bad)?;
             if !policy.tools.contains(&call.name)
+                || t.durable.interactions.pending_at(*plan, *ordinal)
                 || t.receipt(slot).is_some()
                 || t.durable.running.contains(&slot)
                 || t.steps
@@ -310,6 +311,7 @@ pub(crate) fn apply(
             if let Some(k) = key {
                 r.operation_keys.insert(k.clone(), slot);
             }
+            t.durable.interactions.clear_preparation(*plan, *ordinal);
             t.durable.allowed.insert(slot);
         }
         Fail { error } => {

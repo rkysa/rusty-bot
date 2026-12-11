@@ -28,6 +28,14 @@ mod directory;
 #[cfg(test)]
 mod directory_tests;
 mod history_page;
+mod interaction;
+pub use interaction::{
+    InteractionChange, InteractionId, InteractionOutcome, InteractionRecord, InteractionReplyResult,
+    InteractionRequest, InteractionResolution, InteractionStageError, InteractionView,
+    InvalidInteractionId, MAX_INTERACTIONS_PER_TURN, MAX_INTERACTION_WAITS,
+    MAX_STAGED_INTERACTION_REPLIES, ResponseKey,
+    StagedInteractionReply, TurnInteractions,
+};
 mod progress;
 #[cfg(test)]
 mod progress_tests;
@@ -832,11 +840,10 @@ impl StoredSession {
                     ));
                 }
                 let opened = self.owner_run.is_none() || self.closed;
-                let abandoned = self
-                    .turns
-                    .iter()
-                    .filter(|turn| turn.result.is_none())
-                    .count();
+                let abandoned = self.turns.iter().filter(|turn| turn.result.is_none()).fold(
+                    0_usize,
+                    |n, turn| n.saturating_add(1 + usize::from(turn.durable.interactions.pending_id().is_some())),
+                );
                 self.event_journal
                     .reserve_sequences(abandoned.saturating_add(usize::from(opened)))?;
                 if let Some(old) = self.owner_run.replace(run_id.clone()) {
@@ -862,6 +869,7 @@ impl StoredSession {
                         }
                         turn.result = Some(Err(message.into()));
                         turn.active_draft_id = None;
+                        turn.durable.interactions.finish(&mut self.event_journal);
                         self.event_journal.push(SessionEventKind::finished(turn));
                     }
                 }
@@ -876,8 +884,12 @@ impl StoredSession {
             }
             _ => {}
         }
-        // Ordinary transitions emit at most one event, and only after changing state.
-        self.event_journal.reserve_sequences(1)?;
+        // A terminal transition may also resolve a pending interaction atomically.
+        let pending = self.turns.last().is_some_and(|t| t.durable.interactions.pending_id().is_some());
+        self.event_journal.reserve_sequences(1 + usize::from(pending && matches!(change,
+            SessionChange::Finish { .. } | SessionChange::FinishResponse { .. }
+                | SessionChange::FinishStopped { .. } | SessionChange::FinishStoppedWithToolReceipt { .. }
+        )))?;
         let event = match change {
             SessionChange::Begin {
                 request_id, text, ..
@@ -1414,6 +1426,11 @@ impl StoredSession {
             | SessionChange::Runtime { .. } => unreachable!(),
         };
         if let Some(event) = event {
+            if let SessionEventKind::TurnFinished { turn_id, .. } = &event {
+                if let Some(turn) = self.turns.iter_mut().find(|t| t.id == *turn_id) {
+                    turn.durable.interactions.finish(&mut self.event_journal);
+                }
+            }
             self.event_journal.push(event);
         }
         Ok(())
@@ -1702,6 +1719,8 @@ pub enum StorageError {
     },
     #[error(transparent)]
     Admission(#[from] AdmissionError),
+    #[error(transparent)]
+    InteractionStage(#[from] InteractionStageError),
 }
 impl StorageError {
     pub fn backend_kind(&self) -> Option<StorageFailureKind> {
@@ -1785,6 +1804,13 @@ pub trait SessionStorage: Send + Sync {
     #[doc(hidden)]
     async fn read_request(&self, id: &str, request_id: &str) -> StorageResult<RequestTurn> {
         Ok(RequestTurn::from_session(self.read(id).await?, request_id))
+    }
+
+    /// Read an exact record (including the acknowledgment of a settled reply).
+    /// An adapter must not serve it from a different logical session.
+    #[doc(hidden)]
+    async fn read_interaction(&self, id: &str, interaction: &InteractionId) -> StorageResult<Option<InteractionRecord>> {
+        Ok(self.read(id).await?.interaction_record(interaction).cloned())
     }
 
     /// Read the authoritative entries needed for the current model projection.

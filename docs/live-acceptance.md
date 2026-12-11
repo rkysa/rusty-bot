@@ -10,7 +10,7 @@ reliability protocol.
 ## Local production guard gate
 
 The [production guard guide](production-guard.md#run-the-local-release-gate)
-has a separate loopback-only matrix for the bounded runtime. All **eight**
+has a separate loopback-only matrix for the bounded runtime. All **eleven**
 exact cases passed on Temporal CLI 1.10.2 / Server 1.32.3, with scripted
 providers and in-memory or private file fixtures.
 
@@ -28,6 +28,13 @@ providers and in-memory or private file fixtures.
   checked independently. All four required facts reached both provider wire
   projections and the scripted final answer after compaction, rollover,
   worker replacement, and checked fallback.
+- **Durable interactions:** a fresh client found and answered the pending card
+  after worker replacement, two competing replies yielded one winner, and the
+  guarded tool appended exactly one order. History replay and the display
+  journal contained no staged reply or checkpoint. Expiry, decline, stop,
+  and final policy denial did not start an effect. With staging and resolution
+  acknowledgments lost, retry recovered the exact reply without starting an
+  effect after the stop.
 
 This gate does not replace backend failover or hosted acceptance.
 

@@ -1,4 +1,5 @@
 use super::*;
+use interaction_workflow::{PrepareTools, PreparedTools, ResolveInteraction};
 use rusty_bot_session::RECOVERY_DRAFT_SEQUENCE_START;
 #[activities]
 impl RuntimeActivities {
@@ -160,6 +161,19 @@ impl RuntimeActivities {
             activity_work::OnCancel::DropWork,
         )
         .await
+    }
+    #[activity]
+    pub async fn prepare_tools(
+        self: Arc<Self>, ctx: ActivityContext, input: PrepareTools,
+    ) -> Result<PreparedTools, ActivityError> {
+        let cancel = CancellationToken::new();
+        activity_work::run(&ctx, cancel.clone(), self.prepare_tools_inner(&ctx, input, cancel), activity_work::OnCancel::DropWork).await
+    }
+    #[activity]
+    pub async fn resolve_interaction(
+        self: Arc<Self>, ctx: ActivityContext, input: ResolveInteraction,
+    ) -> Result<bool, ActivityError> {
+        self.resolve_interaction_inner(&ctx, input).await
     }
     #[activity]
     pub async fn effect(

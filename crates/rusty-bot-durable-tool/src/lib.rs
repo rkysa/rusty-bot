@@ -7,6 +7,13 @@ use tokio_util::sync::CancellationToken;
 
 pub use rusty_bot_messages::{ContentBlock, MediaSource, ToolSpec};
 
+mod interaction;
+pub use interaction::{
+    InteractionRequest, InteractiveTool, MAX_INTERACTION_BODY_BYTES, MAX_INTERACTION_CHECKPOINT_BYTES,
+    MAX_PREPARED_ARGUMENT_BYTES, Preparation, PreparationContext, PreparationError, ToolPreparation,
+    bounded_json,
+};
+
 #[derive(Clone)]
 pub struct ToolContext {
     pub session_id: String,
@@ -77,6 +84,11 @@ pub enum WorkspaceRequirement {
 #[async_trait::async_trait]
 pub trait Tool: Send + Sync {
     fn spec(&self) -> ToolSpec;
+    /// Opt in to retryable preparation and author-defined, pre-effect waits.
+    /// This capability must be static for a registered tool revision.
+    fn interaction(&self) -> Option<&dyn InteractiveTool> {
+        None
+    }
     /// Repeating the same invocation and key is safe. Parallel registration
     /// is not evidence of this guarantee.
     fn retry_safe(&self) -> bool {

@@ -2,7 +2,8 @@
 use crate::sessions_per_turn::{self as per_turn, SessionRow};
 use async_trait::async_trait;
 use rusty_bot_session::{
-    ContextSettings, HistoryEntry, LatestSession, ModelTranscript, RequestTurn, SessionBranch,
+    ContextSettings, HistoryEntry, InteractionId, InteractionRecord, LatestSession, ModelTranscript,
+    RequestTurn, SessionBranch,
     SessionChange, SessionChangeSummary, SessionEventCursor, SessionEvents, SessionHistoryOptions,
     SessionHistoryPage, SessionHistoryPageError, SessionListEntry, SessionListError,
     SessionListPage, SessionListRequest, SessionListState, SessionStorage, StorageError,
@@ -274,6 +275,15 @@ impl SessionStorage for PgSessionStorage {
         };
         tx.commit().await.map_err(backend)?;
         Ok(request)
+    }
+    async fn read_interaction(&self, id: &str, interaction: &InteractionId) -> StorageResult<Option<InteractionRecord>> {
+        let mut tx = self.read_tx().await?;
+        let record = match session_row(&mut tx, id, false).await? {
+            SessionRow::Whole(stored) => stored.interaction_record(interaction).cloned(),
+            SessionRow::PerTurn(header) => header.interaction(&mut tx, interaction).await?,
+        };
+        tx.commit().await.map_err(backend)?;
+        Ok(record)
     }
     async fn read_model_transcript(&self, id: &str) -> StorageResult<ModelTranscript> {
         let mut tx = self.read_tx().await?;
