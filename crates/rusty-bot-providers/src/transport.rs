@@ -8,6 +8,7 @@ use url::{Host, Url};
 
 /// Transport for native bearer-authenticated APIs. No custom headers or
 /// redirects are permitted. An HTTP endpoint is accepted only on loopback.
+#[derive(Clone)]
 pub struct NativeTransport {
     endpoint: Url,
     client: reqwest::Client,
@@ -41,6 +42,15 @@ impl NativeTransport {
         resolver: Arc<dyn CredentialResolver>,
         auth: NativeAuth,
     ) -> Result<Self, ModelError> {
+        Self::configured(endpoint, resolver, auth, None)
+    }
+
+    pub(crate) fn configured(
+        endpoint: &str,
+        resolver: Arc<dyn CredentialResolver>,
+        auth: NativeAuth,
+        connect: Option<std::time::Duration>,
+    ) -> Result<Self, ModelError> {
         let url = Url::parse(endpoint).map_err(|_| invalid_endpoint())?;
         let loopback = match url.host() {
             Some(Host::Ipv4(addr)) => addr.is_loopback(),
@@ -57,16 +67,19 @@ impl NativeTransport {
         {
             return Err(invalid_endpoint());
         }
-        let client = reqwest::Client::builder()
+        let mut builder = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|_| {
-                ModelError::new(
-                    ModelErrorKind::Network,
-                    "native transport unavailable",
-                    true,
-                )
-            })?;
+            .retry(reqwest::retry::never());
+        if let Some(connect) = connect {
+            builder = builder.connect_timeout(connect);
+        }
+        let client = builder.build().map_err(|_| {
+            ModelError::new(
+                ModelErrorKind::Network,
+                "native transport unavailable",
+                true,
+            )
+        })?;
         Ok(Self {
             endpoint: url,
             client,
@@ -77,14 +90,15 @@ impl NativeTransport {
 
     /// Resolve a fresh credential and perform one POST. Resolver/transport error
     /// details and response bodies are deliberately never copied into errors.
-    pub async fn post(
+    pub(crate) async fn post(
         &self,
         provider: &str,
         model: &str,
         body: &serde_json::Value,
         cancel: CancellationToken,
+        trace: Option<&mut crate::attempts::Attempt<'_>>,
     ) -> Result<NativeResponse, AttemptError> {
-        self.request(
+        self.traced_request(
             provider,
             model,
             reqwest::Method::POST,
@@ -94,6 +108,7 @@ impl NativeTransport {
                 serde_json::to_vec(body).map_err(|_| ModelError::protocol("invalid request"))?,
             )),
             cancel,
+            trace,
         )
         .await
     }
@@ -110,6 +125,21 @@ impl NativeTransport {
         url: Url,
         body: Option<(&str, Vec<u8>)>,
         cancel: CancellationToken,
+    ) -> Result<NativeResponse, AttemptError> {
+        self.traced_request(provider, model, method, url, body, cancel, None)
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn traced_request(
+        &self,
+        provider: &str,
+        model: &str,
+        method: reqwest::Method,
+        url: Url,
+        body: Option<(&str, Vec<u8>)>,
+        cancel: CancellationToken,
+        mut trace: Option<&mut crate::attempts::Attempt<'_>>,
     ) -> Result<NativeResponse, AttemptError> {
         if url.origin() != self.endpoint.origin()
             || url.username() != ""
@@ -145,12 +175,15 @@ impl NativeTransport {
         let mut response = tokio::select! {
             biased;
             _ = cancel.cancelled() => return Err(ModelError::cancelled().into()),
-            result = builder.send() => result.map_err(|_| ModelError::new(ModelErrorKind::Network, "native transport request failed", true))?,
+            result = async { if let Some(t) = trace.as_deref_mut() {t.sending();} builder.send().await } => result.map_err(|e| if e.is_connect() && e.is_timeout() { crate::attempts::timeout_error(crate::ModelErrorCause::ConnectTimeout) } else { ModelError::new(ModelErrorKind::Network, "native transport request failed", true) })?,
         };
         let status = response.status().as_u16();
         let request_id = crate::error::request_id(response.headers(), &patterns);
+        let retry_after = retry_after(response.headers());
+        if let Some(t) = trace {
+            t.response(status, retry_after, request_id.as_deref());
+        }
         if !response.status().is_success() {
-            let retry_after = retry_after(response.headers());
             let body = tokio::select! {
                 biased;
                 _ = cancel.cancelled() => return Err(ModelError::cancelled().into()),
@@ -158,7 +191,12 @@ impl NativeTransport {
             };
             let mut error = crate::error::classify(Some(status), body.as_ref(), &patterns);
             error.provider_request_id = request_id;
-            return Err(AttemptError { error, retry_after });
+            error.retry_after_ms =
+                retry_after.map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+            return Err(AttemptError {
+                error: Box::new(error),
+                retry_after,
+            });
         }
         Ok(NativeResponse {
             response,

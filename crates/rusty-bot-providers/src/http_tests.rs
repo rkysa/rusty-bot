@@ -117,6 +117,55 @@ async fn http_responses_and_anthropic_authoritative_streams() {
         }
     }
 }
+#[tokio::test]
+async fn anthropic_explicit_context_stop_is_not_a_completion() {
+    for (complete, kind) in [
+        (true, ModelErrorKind::ContextOverflow),
+        (false, ModelErrorKind::Protocol),
+    ] {
+        let mut values = crate::tests::anthropic_frames();
+        let delta = values
+            .iter_mut()
+            .find(|value| value["type"] == "message_delta")
+            .unwrap();
+        delta["delta"]["stop_reason"] = json!("model_context_window_exceeded");
+        // Explicit provider signal is useful even without output-token usage.
+        delta["usage"] = json!({"input_tokens": 9});
+        if !complete {
+            values.pop();
+        }
+        let (endpoint, server) = fixture("200 OK", frames(&values, false), false).await;
+        let mut cfg = config();
+        cfg.endpoint = endpoint;
+        let client = Client::new(cfg, Api::Anthropic, resolver()).unwrap();
+        let (tx, mut rx) = mpsc::channel(64);
+        let error = client
+            .stream(
+                &request(vec![ConversationMessage::user("hi")]),
+                tx,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind, kind);
+        assert_eq!(error.provider_request_id.as_deref(), Some("req_fixture"));
+        assert_eq!(error.status, Some(200));
+        if complete {
+            assert!(!error.retryable);
+        }
+        let mut observed_text = false;
+        while let Some(event) = rx.recv().await {
+            assert!(!matches!(
+                event.event,
+                MessageStreamPayload::Completed { .. }
+            ));
+            observed_text |= matches!(event.event, MessageStreamPayload::BlockDelta { ref delta, .. } if delta == "answer");
+        }
+        assert!(observed_text);
+        server.await.unwrap();
+    }
+}
+
 fn resolver() -> Arc<Credentials> {
     Arc::new(Credentials(AtomicUsize::new(0)))
 }
@@ -159,6 +208,62 @@ async fn http_sse_stream_final_metadata_and_request() {
         "hi"
     );
 }
+#[tokio::test]
+async fn http_chat_continues_after_a_replayed_tool_error() {
+    let call_id = "call_list";
+    let arguments = r#"{"path":".","cursor":"invalid-token"}"#;
+    let mut prior = wire::Decoder::new(Api::Chat, "requested-model", "prior");
+    prior
+        .push(
+            &chat(
+                json!({"tool_calls":[{"index":0,"id":call_id,"type":"function","function":{"name":"ls","arguments":arguments}}]}),
+                json!("tool_calls"),
+            )
+            .to_string(),
+        )
+        .unwrap();
+    prior.push("[DONE]").unwrap();
+    let req = request(vec![
+        ConversationMessage::user("List entries"),
+        prior.finish().unwrap().message,
+        ConversationMessage::Tool {
+            call_id: call_id.into(),
+            name: "ls".into(),
+            content: vec![messages::ContentBlock::text("invalid continuation cursor")],
+            is_error: true,
+        },
+    ]);
+    let body = frames(
+        &[chat(
+            json!({"content":"The continuation cursor is invalid."}),
+            json!("stop"),
+        )],
+        false,
+    );
+    let (endpoint, server) = fixture("200 OK", body, false).await;
+    let mut cfg = config();
+    cfg.endpoint = endpoint;
+    cfg.chat_stream_termination = ChatStreamTermination::FinishReasonAndEof;
+    let provider =
+        OpenAIProvider::with_protocol(cfg, OpenAIProtocol::ChatCompletions, resolver()).unwrap();
+    let entry = generate(&provider, &req, CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(
+        entry.message.content()[0],
+        messages::ContentBlock::text("The continuation cursor is invalid.")
+    );
+    let sent = server.await.unwrap();
+    assert_eq!(
+        sent["messages"][1]["tool_calls"][0],
+        json!({"id":call_id,"type":"function","function":{"name":"ls","arguments":arguments}})
+    );
+    assert_eq!(
+        sent["messages"][2],
+        json!({"role":"tool","tool_call_id":call_id,"content":"Tool error: invalid continuation cursor"})
+    );
+}
+
 #[tokio::test]
 async fn http_error_is_sanitized_and_truncation_has_no_completed() {
     for (status, body) in [
@@ -475,6 +580,6 @@ async fn truncated_stream_preserves_validated_request_id() {
         .unwrap_err();
     assert_eq!(err.provider_request_id.as_deref(), Some("req_fixture"));
     assert_eq!(err.status, Some(200));
-    assert_eq!(err.kind, ModelErrorKind::Protocol);
+    assert!(err.is_interrupted_stream());
     server.await.unwrap();
 }

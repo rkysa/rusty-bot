@@ -123,7 +123,16 @@ pub async fn generate_structured<T: DeserializeOwned>(
     cancel: CancellationToken,
 ) -> Result<StructuredResponse<T>, ModelError> {
     let format = provider.output_format();
-    let validator = match format {
+    let validator = structured_validator(format)?;
+    let entry = generate(provider, request, cancel).await?;
+    let value = parse_completed(format, validator.as_ref(), &entry)?;
+    Ok(StructuredResponse { value, entry })
+}
+
+fn structured_validator(
+    format: &OutputFormat,
+) -> Result<Option<jsonschema::Validator>, ModelError> {
+    Ok(match format {
         OutputFormat::Text => {
             return Err(ModelError::unsupported(
                 "structured output requires a JSON output format",
@@ -142,15 +151,34 @@ pub async fn generate_structured<T: DeserializeOwned>(
                     )
                 })?,
         ),
-    };
-    let entry = generate(provider, request, cancel).await?;
-    if !matches!(
-        entry
-            .generation
-            .as_ref()
-            .and_then(|g| g.finish_reason.as_ref()),
-        Some(FinishReason::Stop)
-    ) {
+    })
+}
+
+/// Decode an already committed canonical result without making another provider call.
+/// Uses the same strict validation as `generate_structured`, including finish reason.
+pub fn parse_structured<T: DeserializeOwned>(
+    format: &OutputFormat,
+    entry: &HistoryEntry,
+) -> Result<T, ModelError> {
+    parse_completed(format, structured_validator(format)?.as_ref(), entry)
+}
+
+fn parse_completed<T: DeserializeOwned>(
+    format: &OutputFormat,
+    validator: Option<&jsonschema::Validator>,
+    entry: &HistoryEntry,
+) -> Result<T, ModelError> {
+    if entry.status != MessageStatus::Completed
+        || entry.failure.is_some()
+        || entry.validate().is_err()
+        || !matches!(
+            entry
+                .generation
+                .as_ref()
+                .and_then(|g| g.finish_reason.as_ref()),
+            Some(FinishReason::Stop)
+        )
+    {
         return Err(structured_error());
     }
     let ConversationMessage::Assistant { content } = &entry.message else {
@@ -171,8 +199,7 @@ pub async fn generate_structured<T: DeserializeOwned>(
     if validator.as_ref().is_some_and(|v| !v.is_valid(&json)) {
         return Err(structured_error());
     }
-    let value = serde_json::from_value(json).map_err(|_| structured_error())?;
-    Ok(StructuredResponse { value, entry })
+    serde_json::from_value(json).map_err(|_| structured_error())
 }
 
 fn collect_text(
@@ -283,8 +310,27 @@ impl Provider for ObservedProvider {
     fn provider_id(&self) -> Option<&str> {
         self.inner.provider_id()
     }
+    fn max_output_tokens(&self) -> Option<u32> {
+        self.inner.max_output_tokens()
+    }
     fn operation_timeout(&self) -> Option<Duration> {
         self.inner.operation_timeout()
+    }
+    fn supports_checked_fallback(&self) -> bool {
+        self.inner.supports_checked_fallback()
+    }
+    fn for_answer_repair(&self) -> Option<Arc<dyn Provider>> {
+        let scoped = self.inner.for_answer_repair()?;
+        Some(Arc::new(Self::new(scoped, self.observer.clone())))
+    }
+    fn max_wire_attempts(&self) -> Option<u32> {
+        self.inner.max_wire_attempts()
+    }
+    fn capped(&self, cap: u32) -> Result<Arc<dyn Provider>, ModelError> {
+        Ok(Arc::new(Self::new(
+            self.inner.capped(cap)?,
+            self.observer.clone(),
+        )))
     }
     fn output_format(&self) -> &OutputFormat {
         self.inner.output_format()

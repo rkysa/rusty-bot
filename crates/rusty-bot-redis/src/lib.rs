@@ -3,7 +3,7 @@
 use async_trait::async_trait;
 use redis::aio::MultiplexedConnection;
 use rusty_bot_session::{
-    SessionChange, SessionStorage, StorageError, StorageResult, StoredSession,
+    SessionChange, SessionStorage, StorageError, StorageFailureKind, StorageResult, StoredSession,
 };
 
 // Compare bytes, not JSON decoded by Lua: preserve u64 sequences and exact Rust transitions.
@@ -59,26 +59,42 @@ fn session_key(prefix: &str, id: &str) -> String {
     }
     key
 }
-fn backend(_: redis::RedisError) -> StorageError {
-    // Redis errors can contain command arguments/server-supplied text. Never echo secrets
-    // or serialized conversation content through the public error boundary.
-    StorageError::Backend(
-        "Redis command failed; check connectivity, authentication and ACLs".into(),
-    )
+fn backend(error: redis::RedisError) -> StorageError {
+    redis_failure(error, false)
+}
+fn write_backend(error: redis::RedisError) -> StorageError {
+    redis_failure(error, true)
+}
+fn redis_failure(error: redis::RedisError, may_have_committed: bool) -> StorageError {
+    use redis::{ErrorKind, ServerErrorKind as Server};
+    use StorageFailureKind::*;
+    let kind = match error.kind() {
+        ErrorKind::Io | ErrorKind::Parse | ErrorKind::UnexpectedReturnType
+            if may_have_committed => UnknownCommit,
+        ErrorKind::Io
+        | ErrorKind::Server(Server::BusyLoading | Server::TryAgain | Server::ClusterDown | Server::MasterDown) => Transient,
+        _ => Permanent,
+    };
+    // Driver/server errors can contain command arguments, including conversation data.
+    StorageError::BackendFailure { kind, message: "Redis session operation failed" }
 }
 fn decode(document: &str) -> StorageResult<StoredSession> {
-    serde_json::from_str(document)
-        .map_err(|_| StorageError::Backend("invalid Redis session document".into()))
+    serde_json::from_str(document).map_err(|_| StorageError::BackendFailure {
+        kind: StorageFailureKind::Permanent,
+        message: "invalid Redis session document",
+    })
 }
 fn encode(session: &StoredSession) -> StorageResult<String> {
-    serde_json::to_string(session)
-        .map_err(|_| StorageError::Backend("cannot serialize Redis session document".into()))
+    serde_json::to_string(session).map_err(|_| StorageError::BackendFailure {
+        kind: StorageFailureKind::Permanent,
+        message: "cannot serialize Redis session document",
+    })
 }
 
 #[async_trait]
 impl SessionStorage for RedisSessionStorage {
     async fn create(&self, session: StoredSession) -> StorageResult<StoredSession> {
-        session.config.validate()?;
+        session.validate_config()?;
         let key = self.session_key(&session.config.id);
         let mut connection = self.connection.clone();
         let _: Option<String> = redis::cmd("SET")
@@ -87,9 +103,9 @@ impl SessionStorage for RedisSessionStorage {
             .arg("NX")
             .query_async(&mut connection)
             .await
-            .map_err(backend)?;
+            .map_err(write_backend)?;
         let old = decode(&self.document(&key).await?)?;
-        if old.config != session.config {
+        if !old.same_config(&session) {
             return Err(StorageError::Conflict(
                 "session configuration mismatch".into(),
             ));
@@ -116,16 +132,17 @@ impl SessionStorage for RedisSessionStorage {
                 .arg(encode(&session)?)
                 .query_async(&mut connection)
                 .await
-                .map_err(backend)?;
+                .map_err(write_backend)?;
             if applied {
                 return Ok(session);
             }
             // A different process won: re-read and re-validate against its committed state.
             tokio::task::yield_now().await;
         }
-        Err(StorageError::Backend(
-            "Redis session contention retry limit reached".into(),
-        ))
+        Err(StorageError::BackendFailure {
+            kind: StorageFailureKind::Transient,
+            message: "Redis session contention retry limit reached",
+        })
     }
 }
 

@@ -122,6 +122,35 @@ fn anthropic_none_refuses_parallel_control() {
 }
 
 #[test]
+fn correction_disables_tool_controls_only_for_one_dispatch() {
+    let mut cfg = config();
+    cfg.tool_choice = ToolChoice::Named {
+        name: "lookup".into(),
+    };
+    cfg.parallel_tool_calls = Some(true);
+    cfg.tool_options
+        .insert("lookup".into(), ToolOptions { strict: Some(true) });
+    cfg.output_format = OutputFormat::JsonObject;
+    let primary = OpenAIProvider::with_protocol_and_api_key(
+        cfg,
+        OpenAIProtocol::ChatCompletions,
+        ProviderCredential::new("offline"),
+    )
+    .unwrap();
+    let empty = request(vec![ConversationMessage::user("return JSON")]);
+    let original = primary.build_request(&fixture()).unwrap();
+    assert!(primary.build_request(&empty).is_err());
+    let repair = primary.for_answer_repair().unwrap();
+    assert!(repair.supports_checked_fallback());
+    let corrected = repair.build_request(&empty).unwrap();
+    for key in ["tools", "tool_choice", "parallel_tool_calls"] {
+        assert!(corrected.get(key).is_none(), "{key}");
+    }
+    assert_eq!(corrected["response_format"], json!({"type":"json_object"}));
+    assert_eq!(original, primary.build_request(&fixture()).unwrap());
+}
+
+#[test]
 fn reject_unknown_options_and_parallel_without_tools() {
     for api in [Api::Responses, Api::Chat, Api::Anthropic, Api::Deepseek] {
         let mut c = config();

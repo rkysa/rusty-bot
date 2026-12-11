@@ -86,6 +86,7 @@ fn rich_history() -> ChatHistory {
 fn configured() -> StoredSession {
     StoredSession::new(
         SessionConfig {
+            workspace: None,
             id: "session".into(),
             model: "model".into(),
             namespace: "default".into(),

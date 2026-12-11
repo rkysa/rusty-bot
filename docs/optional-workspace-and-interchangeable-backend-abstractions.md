@@ -1,0 +1,30 @@
+---
+id: optional-workspace-and-interchangeable-backend-abstractions
+type: interface
+status: proposed
+producer: supervisor
+consumer: worker
+version: 1
+created: 2026-11-22T12:49:40.599Z
+updated: 2026-11-22T12:49:46.368Z
+---
+
+# Scope
+Prepare abstractions only: optional Workspace, Sandbox and ObjectStorage backends, developer-written Extension composition, Temporal durable reference resolution. No Daytona/S3 clients, legacy tools, dynamic plugin loader, vendor compatibility declarations, automatic provisioning or deletion. Existing independent Tool registration/no-workspace agents remain valid. Backend is umbrella terminology, not forced common trait.
+
+# Boundaries
+New crate rusty-bot-workspace independent of Temporal/core/legacy providers/session, with async-trait/serde/thiserror/tokio-util only as needed. WorkspaceRef serializable identity with resolver/adapter kind or key + resource ID, no secrets/URLs/config maps. Validate nonblank bounded fields. Resolving must reopen exact existing resource, never silently provision an empty substitute. WorkspaceResolver async resolve(&WorkspaceRef,cancellation)->Arc<dyn Workspace>; resolved identity must equal requested ref before invoking tool. No resolver/network calls inside Workflow. Credentials/config only in caller-injected resolver. Backend NotFound/unavailable typed safe error, not fallback.
+
+Workspace trait reference() plus optional sandbox() and object_storage() handles, no mandatory local root/PathBuf. Concrete ShellWorkspace wraps Arc<dyn Sandbox>; ObjectWorkspace wraps Arc<dyn ObjectStorage>. Caller can implement other Workspace. Backend handles do not serialize. Sandbox and ObjectStorage operation contracts distinct: Sandbox scoped file read/write/list and shell execution; ObjectStorage opaque key get/put/list/delete, no pretended shell/POSIX directories. Specify cancellation, result bounds/pagination contracts honestly. Minimal additive types, not full filesystem or security framework. Same identities can reconnect on another worker; persistence/lifetime backend responsibility; no implicit release/delete on idle close. No safety sandbox claim from name alone.
+
+# Registration
+Temporal public Extension developer-written composition helper and public Components/config accumulator offline-testable; add_tools(Vec<Arc<dyn Tool>>), set_workspace(binding), with/add_extension. Extension invokes same ordinary registration path; no separate runtime privileges. Tool has a default-None WorkspaceRequirement, with Sandbox and ObjectStorage alternatives checked against the resolved interfaces. Requirements are captured immutably in the registry and recorded alongside specs and versions; missing legacy maps mean all-None. Start/resume validates the current host registry against the resolved workspace; it does not inspect an attached execution's recorded registry. Workers sharing a queue must be homogeneous. Bounded, cancellable Activities before a new turn and subsequent model calls validate the execution-recorded registry and actual workspace, with another check on the tool worker before its body. A read-only completed-request lookup precedes validation and Begin, preserving deduplicated results even after workspace loss; reused request IDs with changed text remain conflicts. Failed pre-turn validation produces a sanitized Rejected result, without model invocation. No workspace is resolved if absent and all requirements are None. Transactional extension application (on clone before committing) and reject duplicate tool names rather than silently replace. Existing Engine::with_tools retains replacement semantics; add_tools append API can be new. Engine::with_workspace optional binding ref+Arc resolver; with_extension supports bundle composition. Extensions are developer-defined; no built-in shell/object extension bundles. ShellWorkspace and ObjectWorkspace remain backend wrappers. The new pre-turn Activity changes Workflow commands; use a fresh task queue or proper Workflow versioning with compatible old workers for existing histories.
+
+# Durable Temporal use
+SessionConfig serde-default workspace Option<WorkspaceRef> persisted immutably and validated; all old literals/fixtures add None. SessionInput and ToolActivityInput default optional reference; workflow passes recorded exact session binding to each tool Activity and carries CAN; resumed host mismatch rejected, never silently rebind existing session. ToolContext optional Arc<dyn Workspace>, populated by resolving in Activity immediately before tool execution; tools without workspace unchanged, no mandatory workspace. Failure to resolve/mismatched identity must not invoke tool or fabricate successful result. Keep credentials/live handles outside serialization; fresh queue deployment guidance. Final runtime model/provider/storage contracts unchanged.
+
+# Mandatory finite tests
+Offline: typed identities roundtrip/default legacy session; Shell/Object wrappers delegate injected fakes; object key vs filesystem scopes documented; individual tools/no workspace; extension composition vs individual same result; duplicate tools/extension error atomic; swapping backend resolver with same contract works; ref validation; persisted session binding immutable; Activity exact resolver ref/context optional; wrong/missing backend refuses invocation, no implicit create. Existing workspace-free tool/stream tests pass. Fake-only optional existing Temporal smoke for workspace resolved per Activity/replay/fresh host if supervisor chooses, no live backend provisioning. Unit/regression bounded (~12-18 new cases), no combinatorial feature matrix.
+
+# Process
+Preserve all preexisting uncommitted release/parser/tool/stream changes. No publish/commit/push. Read AGENTS, direct foreground validation. Do not clean active/shared target; supervisor cleans final. Update dedicated crate/engine docs, not broad README inventories.

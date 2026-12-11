@@ -16,6 +16,7 @@ async fn canonical_response_storage_is_atomic_immutable_and_not_lossily_projecte
     let storage = MemorySessionStorage::default();
     let session = StoredSession::new(
         SessionConfig {
+            workspace: None,
             id: "session".into(),
             model: "model".into(),
             namespace: "default".into(),

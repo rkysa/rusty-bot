@@ -27,6 +27,7 @@ impl TestServer {
         storage
             .create(StoredSession::new(
                 SessionConfig {
+                    workspace: None,
                     id: id.clone(),
                     model: "fake-model".into(),
                     namespace,

@@ -52,6 +52,7 @@ pub(crate) fn validate_url(s: &str) -> Result<Url, ModelError> {
     Ok(url)
 }
 
+#[derive(Clone)]
 pub(crate) struct Discovery {
     url: Option<Url>,
     api: Api,
@@ -164,7 +165,7 @@ impl Discovery {
                 Err(error) if retry < self.retry.retries && error.retryable() => {
                     crate::retry::sleep(self.retry.delay(retry, error.retry_after)).await;
                 }
-                Err(error) => return Err(error.error),
+                Err(error) => return Err(*error.error),
             }
         }
         unreachable!()
@@ -234,7 +235,10 @@ impl Discovery {
             };
             let mut error = crate::error::classify(Some(status), body.as_ref(), &byte_patterns);
             error.provider_request_id = request_id;
-            return Err(crate::retry::AttemptError { error, retry_after });
+            return Err(crate::retry::AttemptError {
+                error: Box::new(error),
+                retry_after,
+            });
         }
         let mut data = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(|_| {

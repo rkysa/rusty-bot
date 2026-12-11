@@ -1,0 +1,11 @@
+#!/bin/sh
+# npm links this file into the installation's bin directory. No JS runtime or
+# install script is required once the package is installed.
+set -eu
+self=$(readlink -f "$0")
+case $(uname -m) in
+    x86_64) target=linux-x64 ;;
+    aarch64|arm64) target=linux-arm64 ;;
+    *) printf '%s\n' 'skill-run: unsupported Linux architecture' >&2; exit 1 ;;
+esac
+exec "${self%/*}/../runner/$target/skill-run" "$@"

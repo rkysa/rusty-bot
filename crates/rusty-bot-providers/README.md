@@ -8,7 +8,7 @@ and Temporal. No tool execution or persistence.
 
 ```toml
 [dependencies]
-rusty-bot-providers = "0.1.1"
+rusty-bot-providers = "0.1.2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 tokio-util = "0.7"
 ```
@@ -163,7 +163,7 @@ screened by the provider transport; this is not a general secret scanner.
   calls, and valid rich messages. No silent filtering of draft/failed entries.
 - System/user/assistant/tool roles; Developer only on OpenAI. Anthropic system
   text must precede all conversation entries. No synthetic role substitution.
-- Text blocks, assistant function declarations/calls, text tool results. Tools
+- Text blocks, assistant function declarations/calls, and text or inline-image tool results. Tools
   use `ToolSpec` object schemas with automatic, disabled, required, or named choice
   where the API supports it. No execution, hosted tools, arbitrary provider
   option bags, or hooks.
@@ -178,11 +178,13 @@ screened by the provider transport; this is not a general secret scanner.
   dimensions and accessibility are the provider's responsibility. No reference fetching,
   audio, video, files, JSON blocks, or assistant media. Model-specific vision
   support remains a caller responsibility.
+- For **tool-result images**, apply `config.tool_images = ToolImagePolicy::for_model(&discovered, profile)` or set `Vision(ImageLimits)`/`TextOnly` explicitly. `Auto` uses a 2000 × 2000, 4.5 MiB base64 fallback (DeepSeek defaults to text-only). Resizing and wire translation do not change stored history. Native Responses and Anthropic success results carry image parts; Chat-compatible APIs receive attachments after the sibling tool replies, as does Anthropic for error images. An invalid image or a text-only profile yields a textual explanation; a tool URL is never fetched.
 - Chat assistant text must have at most one text block before any tool calls;
   reasoning precedes text, which precedes tool calls. Unsupported ordering is
-  refused, not flattened. Tool text results are at most one text block. Chat and
-  Responses cannot encode `is_error: true` losslessly and refuse it; Anthropic
-  preserves it. Anthropic preserves arbitrary text/tool block ordering.
+  refused, not flattened. Multiple text blocks in a text-only tool result are joined with newlines. Anthropic
+  sends the native `is_error` flag and preserves arbitrary text/tool block
+  ordering. Chat Completions, Responses, and DeepSeek prefix failed tool output
+  with `Tool error: ` while retaining its tool call ID. Stored history is unchanged.
 - Unrecognized extensions, annotations/annotated wrappers, bare reasoning,
   caller-authored refusal outside portable fallback, and untranslatable replay are refused. Output text
   citations/annotations outside the subset are refused. Provider refusal output

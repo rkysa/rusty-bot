@@ -1,12 +1,13 @@
 [package]
 name = "rusty-bot-providers"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 license = "MIT"
 rust-version = "1.98"
 description = "Unified LLM generation and text embedding interfaces with OpenAI, Anthropic, and DeepSeek adapters"
 readme = "README.md"
 documentation = "https://docs.rs/rusty-bot-providers"
+repository = "https://github.com/bejorock/rusty-bot"
 keywords = ["llm", "openai", "anthropic", "deepseek", "streaming"]
 categories = ["api-bindings", "asynchronous"]
 include = ["src/**", "README.md", "LICENSE", "Cargo.toml"]
@@ -18,7 +19,7 @@ httpdate = "1"
 tiktoken-rs = "0.12.1"
 jsonschema = { version = "0.26", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
-rusty-bot-messages = { path = "../rusty-bot-messages", version = "0.1.0" }
+rusty-bot-messages = { path = "../rusty-bot-messages", version = "0.1.1" }
 crc32fast = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

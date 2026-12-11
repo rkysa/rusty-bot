@@ -1,14 +1,14 @@
 # Publishing the standalone libraries
 
-Only these two packages are prepared for standalone publication:
+Only these two Rust libraries are prepared for standalone publication on crates.io:
 
 1. `rusty-bot-messages`
 2. `rusty-bot-providers` (depends on messages)
 
 The legacy crates remain available for reference and compatibility. Do not run
 `cargo publish --workspace`: that would select unrelated application and agent
-packages. No repository URL is configured yet because this checkout has no Git
-remote; add the actual public source URL when one is available.
+packages. Both standalone crates link to the public source repository at
+https://github.com/bejorock/rusty-bot.
 
 ## Before release
 
@@ -61,3 +61,33 @@ cargo publish -p rusty-bot-providers --locked
 Wait for messages to be available in the registry before publishing providers.
 Do not publish the whole agent workspace. Once no active validation needs build
 output, run `cargo clean` as required by `AGENTS.md`.
+
+## `skill-run` Linux package
+
+The npm distribution is independent of the two Rust libraries. Its tarball
+contains prebuilt, statically linked Linux x64/arm64 commands with the matching
+QuickJS/Wasm guest embedded, a launcher, and third-party notices. It has no
+npm runtime dependencies or install scripts. It does not publish a container
+image. The app owner installs a version-pinned package when building their own
+image or snapshot; see the [skill guide](docs/skills.md).
+
+On a build host with Rust 1.98+, the `wasm32-wasip1`,
+`aarch64-unknown-linux-musl`, and `x86_64-unknown-linux-musl` targets, suitable
+musl linkers, a WASI SDK for QuickJS, npm, and Python 3, run:
+
+```sh
+sh packages/skill-run/pack.sh OUTPUT_DIRECTORY
+```
+
+Use `CARGO_NET_OFFLINE=true` with a pre-provisioned toolchain and dependency
+cache. The pack script builds in a temporary directory, removes that directory
+on exit, and leaves only the tarball in the requested output directory. Verify
+its file and license inventory, install the tarball with `--ignore-scripts` in
+a clean Linux image, and run a pinned bundle on both architectures before
+release. Confirm package name ownership, version, and notices. Publishing to
+npm is a separate explicitly approved action, not part of this script.
+
+The `rusty-bot-skill-run` crate is currently source-buildable from this workspace
+but not publishable on crates.io. A registry-based Cargo install first requires
+publishing its internal library dependencies and preparing a trusted guest
+build for the crate. Do not remove `publish = false` to bypass that work.

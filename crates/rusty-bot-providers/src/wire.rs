@@ -1,5 +1,5 @@
-use crate::ModelError;
 use crate::{protocol, Api, ChatStreamTermination};
+use crate::{ModelError, ModelErrorKind};
 use rusty_bot_messages::{
     BlockStart, ContentBlock as B, ConversationMessage, FinishReason, GenerationMetadata,
     HistoryEntry, MessageStreamPayload as E, ReplayState, TokenUsage, ToolInvocation,
@@ -591,7 +591,8 @@ impl Decoder {
                     .as_u64()
                     .and_then(|n| usize::try_from(n).ok())
                     .ok_or_else(protocol)?;
-                if index > 127 || index > self.calls.len() {
+                // Do not allocate for a sparse or out-of-order wire index.
+                if index > self.calls.len() {
                     return Err(protocol());
                 }
                 let target = self.calls.entry(index).or_insert_with(
@@ -663,7 +664,7 @@ impl Decoder {
                     .as_u64()
                     .and_then(|i| usize::try_from(i).ok())
                     .ok_or_else(protocol)?;
-                if index != self.payload.as_array().ok_or_else(protocol)?.len() || index > 127 {
+                if index != self.payload.as_array().ok_or_else(protocol)?.len() {
                     return Err(protocol());
                 }
                 let mut b = v.get("content_block").ok_or_else(protocol)?.clone();
@@ -806,7 +807,6 @@ impl Decoder {
             "response.output_item.added" if self.started => {
                 let index = index(&v, "output_index")?;
                 if index != self.response_items.len()
-                    || index > 127
                     || self.response_items.len() != self.response_done.len()
                 {
                     return Err(protocol());
@@ -920,6 +920,9 @@ impl Decoder {
         Ok(index)
     }
     pub(crate) fn finish(self) -> Result<HistoryEntry, ModelError> {
+        if !self.terminal && (self.started || self.response_id.is_some()) {
+            return Err(ModelError::interrupted_stream());
+        }
         if !self.terminal
             || self.active.is_some()
             || self.preview_kind.is_some()
@@ -929,6 +932,16 @@ impl Decoder {
             return Err(protocol());
         }
         let raw = self.raw_finish.ok_or_else(protocol)?;
+        // Unlike max_tokens, this explicit Anthropic stop means the model ran
+        // out of context. It may contain a truncated tool plan; never return
+        // it as a usable completion or depend on an output-usage heuristic.
+        if self.api == Api::Anthropic && raw == "model_context_window_exceeded" {
+            return Err(ModelError::new(
+                ModelErrorKind::ContextOverflow,
+                "provider response exhausted the model context window",
+                false,
+            ));
+        }
         let known = match self.api {
             Api::Responses => matches!(
                 raw.as_str(),

@@ -1,0 +1,19 @@
+[package]
+name = "rusty-bot-mcp"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+license.workspace = true
+description = "Explicit MCP tool registration for Rusty Bot"
+
+[dependencies]
+async-trait.workspace = true
+rmcp = { version = "3.12.1", default-features = false, features = ["client"] }
+rusty-bot-durable-tool = { path = "../rusty-bot-durable-tool" }
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+rmcp = { version = "3.12.1", default-features = false, features = ["transport-async-rw"] }
+tokio-util.workspace = true

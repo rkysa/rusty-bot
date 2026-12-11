@@ -1,12 +1,13 @@
 [package]
 name = "rusty-bot-messages"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 license = "MIT"
 rust-version = "1.98"
 description = "Provider-neutral LLM messages, multimodal history, streaming events, and prompt templates"
 readme = "README.md"
 documentation = "https://docs.rs/rusty-bot-messages"
+repository = "https://github.com/bejorock/rusty-bot"
 keywords = ["llm", "messages", "multimodal", "streaming", "prompts"]
 categories = ["data-structures"]
 include = ["src/**", "README.md", "LICENSE", "Cargo.toml"]

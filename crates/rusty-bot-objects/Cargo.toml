@@ -1,0 +1,19 @@
+[package]
+name = "rusty-bot-objects"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+base64 = "0.22"
+bytes.workspace = true
+futures.workspace = true
+globset = "0.4"
+regex.workspace = true
+rusty-bot-workspace = { path = "../rusty-bot-workspace" }
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+uuid.workspace = true

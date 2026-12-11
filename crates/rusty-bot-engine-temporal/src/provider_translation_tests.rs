@@ -156,3 +156,85 @@ async fn actual_provider_translation_preserves_history_across_temporal_sessions(
         assert_eq!(stored.turns[0].response.as_ref(), Some(response));
     }).await.expect("integration test timed out");
 }
+
+#[tokio::test]
+#[ignore = "requires existing TEMPORAL_ADDRESS; OpenAI adapter uses loopback fixture only"]
+async fn multimodal_budgeted_turn_preserves_exact_image_parts_on_provider_wire() {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z+AAAANBAUAABWcjAAAAAElFTkSuQmCC";
+        const URL: &str = "https://images.example.test/reference.png?fixture=1";
+        let server = test_support::TestServer::connect("multimodal-wire").await;
+        let body = frames(
+            &[
+                json!({"id":"image-response","model":"vision-fixture","choices":[{"index":0,"delta":{"role":"assistant","content":"inspected"},"finish_reason":null}]}),
+                json!({"id":"image-response","model":"vision-fixture","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}),
+            ],
+            true,
+        );
+        let (endpoint, http) = sse_server(body).await;
+        let provider = Arc::new(
+            OpenAIProvider::with_protocol_and_api_key(
+                ProviderConfig::new(endpoint, "vision-fixture"),
+                OpenAIProtocol::ChatCompletions,
+                ProviderCredential::new("fake-vision-key"),
+            )
+            .unwrap(),
+        );
+        let storage = Arc::new(rusty_bot_session::MemorySessionStorage::default());
+        let engine = Engine::connect(options(server.task_queue), provider, storage.clone())
+            .await
+            .unwrap()
+            .with_multimodal_input()
+            .with_context_policy(ContextPolicy::BudgetOnly {
+                budget: ContextBudget::new(2048).with_omitted_token_allowances(Some(256), None),
+            })
+            .unwrap();
+        let session = engine
+            .start_session(server.workflow_id, "vision-fixture".into())
+            .await
+            .unwrap();
+        let content = UserContent::new(vec![
+            ContentBlock::text("Compare "),
+            ContentBlock::Image {
+                source: MediaSource::Inline {
+                    mime_type: "image/png".into(),
+                    base64: PNG.into(),
+                },
+            },
+            ContentBlock::text(" with "),
+            ContentBlock::Image {
+                source: MediaSource::Url {
+                    mime_type: "image/png".into(),
+                    url: URL.into(),
+                },
+            },
+        ])
+        .unwrap();
+        engine
+            .run_until(async {
+                assert_eq!(
+                    session.send_content(content.clone()).await.unwrap(),
+                    TurnResult::Completed("inspected".into()),
+                );
+                session.close().await.unwrap();
+            })
+            .await
+            .unwrap();
+        let request = http.await.unwrap();
+        assert_eq!(
+            request["messages"],
+            json!([{"role":"user","content":[
+                {"type":"text","text":"Compare "},
+                {"type":"image_url","image_url":{"url":format!("data:image/png;base64,{PNG}")}},
+                {"type":"text","text":" with "},
+                {"type":"image_url","image_url":{"url":URL}}
+            ]}]),
+        );
+        let stored = storage.read(session.id()).await.unwrap();
+        assert_eq!(stored.turns[0].user_content.as_ref(), Some(&content));
+        assert_eq!(stored.history().entries[0].message.content(), content.blocks());
+        assert_eq!(stored.history().entries.len(), 2);
+    })
+    .await
+    .expect("multimodal wire test timed out");
+}

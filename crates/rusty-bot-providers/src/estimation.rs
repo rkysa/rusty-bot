@@ -87,6 +87,7 @@ fn scrub(value: &mut Value, result: &mut TokenEstimate, depth: usize) -> Result<
                 return Ok(());
             }
             let native_type = map.get("type").and_then(Value::as_str).unwrap_or("");
+            let function_output = native_type == "function_call_output";
             let keys: &[&str] = match native_type {
                 "reasoning" => &["encrypted_content"],
                 "thinking" => &["signature"],
@@ -100,7 +101,10 @@ fn scrub(value: &mut Value, result: &mut TokenEstimate, depth: usize) -> Result<
             }
             // Descend only through native message containers, never user tool
             // argument objects, JSON Schema examples, or arbitrary metadata.
-            for key in ["input", "messages", "system", "content"] {
+            for key in ["input", "messages", "system", "content", "output"] {
+                if key == "output" && !function_output {
+                    continue;
+                }
                 if let Some(child) = map.get_mut(key) {
                     // Anthropic tool_use.input is user data, not a message container.
                     if key != "input" || depth == 0 {

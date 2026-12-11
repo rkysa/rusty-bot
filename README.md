@@ -2,6 +2,8 @@
 
 An embeddable AI coding-agent SDK for Rust. Connect a model to a workspace and let the SDK handle model requests, tools, session history, and progress updates.
 
+**[SDK documentation](docs/site/src/introduction.md)** · [Feature index](docs/site/src/features.md) · [Preview the docs site](docs/site/README.md)
+
 ## Standalone LLM libraries
 
 - [`rusty-bot-messages`](crates/rusty-bot-messages/README.md): provider-neutral
@@ -9,10 +11,24 @@ An embeddable AI coding-agent SDK for Rust. Connect a model to a workspace and l
 - [`rusty-bot-providers`](crates/rusty-bot-providers/README.md): Tokio-based OpenAI,
   Anthropic, and DeepSeek adapters, usable without the agent engine or Temporal.
 
-These libraries are being prepared for separate publication. See [PUBLISHING.md](PUBLISHING.md)
-for package verification and the release checklist. The Temporal engine and test CLI
-are documented in their own crate READMEs. The local agent SDK below remains available
-for compatibility and migration reference.
+- [`rusty-bot-output-parsers`](crates/rusty-bot-output-parsers/README.md): optional
+  strict text, JSON, and typed JSON helpers for completed responses; available in this workspace.
+
+Messages and providers are published on crates.io. See [PUBLISHING.md](PUBLISHING.md)
+for their package verification and release checklist. The [Temporal engine](crates/rusty-bot-engine-temporal/README.md)
+supports [text and image turns](crates/rusty-bot-engine-temporal/README.md#send-text-and-images),
+[turn cancellation and deadlines](crates/rusty-bot-engine-temporal/README.md#stop-a-turn),
+[reconnectable progress](crates/rusty-bot-engine-temporal/README.md#reconnect-to-progress),
+optional [application-owned tool authorization](crates/rusty-bot-engine-temporal/README.md#optional-tool-authorization),
+[developer-registered skills](crates/rusty-bot-engine-temporal/README.md#developer-registered-skills) and [portable skill bundles](docs/skills.md),
+[automatic loading of registered project instructions](crates/rusty-bot-engine-temporal/README.md#load-project-instructions),
+and [context budgeting and compaction](crates/rusty-bot-engine-temporal/README.md#model-context-management)
+without rewriting the saved transcript. It also supports [offline replay and pinned worker upgrades](crates/rusty-bot-engine-temporal/README.md#safe-worker-upgrades).
+The opt-in [storage-backed agent runtime](docs/agent-runtime.md) adds parallel reads, model-visible tool images, interrupted-stream recovery, runtime hooks, typed answers and explicitly registered MCP tools. Temporal coordinates the work; large inputs, model plans and results stay in session storage. See the [production guard guide](docs/production-guard.md) for bounded admission, request lookup after disconnect, and safe recovery of uncertain tool effects.
+Object-backed workspaces offer the same
+[six file tools](crates/rusty-bot-object-tools/README.md) as sandbox workspaces,
+with an [S3-compatible backend](crates/rusty-bot-s3/README.md) and optional JavaScript
+`eval`. The local agent SDK below remains available for compatibility and migration reference.
 
 ## Requirements
 
@@ -130,7 +146,7 @@ let adapter = Arc::new(rusty_bot::FileSessionAdapter::open(journal_path)?);
 let bot = Bot::builder(provider).session_adapter(adapter).build()?;
 ```
 
-For ephemeral sessions, use `Arc::new(rusty_bot::MemoryStorage::new())`. Custom `SessionAdapter` implementations must support both transactional storage and progress-log operations. `rusty-bot-postgres::PgSessionStorage` and [`rusty-bot-redis::RedisSessionStorage`](crates/rusty-bot-redis/README.md) implement the separate session contract for the [Temporal engine](crates/rusty-bot-engine-temporal/README.md); they are not storage backends for this local engine.
+For ephemeral sessions, use `Arc::new(rusty_bot::MemoryStorage::new())`. Custom `SessionAdapter` implementations must support both transactional storage and progress-log operations. [`rusty-bot-postgres::PgSessionStorage`](crates/rusty-bot-postgres/README.md) and [`rusty-bot-redis::RedisSessionStorage`](crates/rusty-bot-redis/README.md) implement the separate session contract for the [Temporal engine](crates/rusty-bot-engine-temporal/README.md); they are not storage backends for this local engine.
 
 ## Providers and customization
 

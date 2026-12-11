@@ -308,7 +308,7 @@ async fn send(
             context.cancel.clone(),
         )
         .await
-        .map_err(|e| e.error)?;
+        .map_err(|e| *e.error)?;
     response.check_value(&json!({"model":client.config.model}))?;
     let mut bytes = Vec::new();
     while let Some(chunk) = response.next_chunk().await? {

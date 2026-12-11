@@ -1,0 +1,32 @@
+[package]
+name = "rusty-bot-s3"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version = "1.98"
+description = "Scoped S3-compatible object storage for Rusty Bot workspaces"
+
+[dependencies]
+async-trait.workspace = true
+aws-sdk-s3 = { version = "1.163.0", default-features = false, features = ["default-https-client", "rt-tokio", "rustls"] }
+base64 = "0.22"
+bytes.workspace = true
+futures.workspace = true
+rusty-bot-objects = { path = "../rusty-bot-objects" }
+rusty-bot-workspace = { path = "../rusty-bot-workspace" }
+sha2 = "0.10"
+tempfile = "3"
+tokio.workspace = true
+tokio-util.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+rusty-bot-engine-temporal = { path = "../rusty-bot-engine-temporal" }
+rusty-bot-object-eval = { path = "../rusty-bot-object-eval" }
+rusty-bot-object-tools = { path = "../rusty-bot-object-tools", features = ["eval"] }
+rusty-bot-postgres = { path = "../rusty-bot-postgres" }
+rusty-bot-providers = { path = "../rusty-bot-providers" }
+rusty-bot-session = { path = "../rusty-bot-session" }
+serde_json.workspace = true
+sqlx = { version = "0.9", default-features = false, features = ["postgres", "runtime-tokio"] }
+uuid.workspace = true

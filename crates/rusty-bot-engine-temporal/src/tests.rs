@@ -83,6 +83,7 @@ async fn activity_maps_full_context_and_drains_provisional_events() {
         activity.generate_with_progress(
             GenerateInput {
                 model: "test-model".into(),
+                tools: vec![],
                 history: history.clone(),
                 message_id: "response".into(),
             },
@@ -108,6 +109,7 @@ async fn model_errors_remain_serializable_activity_results() {
         .generate_with_progress(
             GenerateInput {
                 model: "fake".into(),
+                tools: vec![],
                 history: ChatHistory {
                     schema_version: 1,
                     entries: vec![HistoryEntry::completed(
@@ -218,6 +220,11 @@ async fn temporal_roundtrip() {
                     server.storage.clone(),
                 ))
                 .register_activities(SessionActivities::new(server.storage.clone()))
+                .register_activities(ToolActivities {
+                    resolver: None,
+                    storage: server.storage.clone(),
+                    registry: Arc::new(crate::tools::Registry::default()),
+                })
                 .register_workflow::<ChatSessionWorkflow>()
                 .unwrap()
                 .build(),
@@ -229,11 +236,25 @@ async fn temporal_roundtrip() {
         .start_workflow(
             ChatSessionWorkflow::run,
             SessionInput {
+                workspace: None,
                 session_id: server.workflow_id.clone(),
                 idle_timeout_ms: 60_000,
                 rollover: RolloverPolicy::default(),
                 idle_deadline_ms: None,
                 activity_timeout_ms: 105_000,
+                tools: vec![],
+                max_tool_rounds: 8,
+                tool_versions: Default::default(),
+                tool_requirements: Default::default(),
+                tool_policy: ToolPolicy::default(),
+                context: None,
+                tool_authorization: None,
+                skill_catalog: None,
+                multimodal_input: false,
+                turn_controls: false,
+                recorded_tool_results: false,
+                runtime_pin: None,
+                bounded_admission: false,
             },
             WorkflowStartOptions::new(server.task_queue.clone(), server.workflow_id.clone())
                 .execution_timeout(Duration::from_secs(120))
@@ -435,6 +456,7 @@ async fn fake_provider_records_resolved_tool_context_without_projection() {
         .generate_with_progress(
             GenerateInput {
                 model: "fake".into(),
+                tools: vec![],
                 history: history.clone(),
                 message_id: "response".into(),
             },

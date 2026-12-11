@@ -12,5 +12,10 @@ sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio",
 rusty-bot-engine-temporal = { path = "../rusty-bot-engine-temporal" }
 rusty-bot-core = { path = "../rusty-bot-core" }
 rusty-bot-providers = { path = "../rusty-bot-providers" }
+rusty-bot-daytona = { path = "../rusty-bot-daytona" }
+rusty-bot-sandbox-tools = { path = "../rusty-bot-sandbox-tools" }
+rusty-bot-workspace = { path = "../rusty-bot-workspace" }
+sha2 = "0.10"
+url.workspace = true
 tokio = { workspace = true, features = ["io-std", "signal"] }
 uuid.workspace = true

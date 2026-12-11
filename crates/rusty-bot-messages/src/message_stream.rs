@@ -60,6 +60,9 @@ pub struct MessageAccumulator {
     failure: Option<String>,
 }
 impl MessageAccumulator {
+    pub fn started(&self) -> bool {
+        self.message_id.is_some()
+    }
     pub fn blocks(&self) -> &[ContentBlock] {
         &self.blocks
     }

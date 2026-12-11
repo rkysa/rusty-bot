@@ -30,6 +30,7 @@ enum Reply {
     Status(&'static str, &'static str),
     Body(String),
     Truncated(String),
+    PartialThenStall(String),
     Stall,
 }
 async fn server(replies: Vec<Reply>) -> (String, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
@@ -63,6 +64,12 @@ async fn server(replies: Vec<Reply>) -> (String, Arc<AtomicUsize>, tokio::task::
                     let n = body.len() + 100;
                     ("200 OK", "", body, n)
                 }
+                Reply::PartialThenStall(body) => {
+                    socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100000\r\nConnection: close\r\n\r\n").await.unwrap();
+                    socket.write_all(body.as_bytes()).await.unwrap();
+                    tokio::time::sleep(Duration::from_secs(30)).await;
+                    continue;
+                }
                 Reply::Stall => {
                     tokio::time::sleep(Duration::from_secs(30)).await;
                     continue;
@@ -77,6 +84,9 @@ async fn server(replies: Vec<Reply>) -> (String, Arc<AtomicUsize>, tokio::task::
     });
     (url, count, task)
 }
+#[path = "attempt_tests.rs"]
+mod attempt_tests;
+
 fn success() -> String {
     format!(
         "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
@@ -211,8 +221,19 @@ async fn retry_after_cancel_and_deadline_cover_backoff() {
             });
         }
         let now = tokio::time::Instant::now();
-        let (result, events) =
-            generate(&client(url, fast(), Duration::from_millis(150)), token).await;
+        let (result, events) = generate(
+            &client(
+                url,
+                fast(),
+                if cancel_it {
+                    Duration::from_secs(4)
+                } else {
+                    Duration::from_millis(150)
+                },
+            ),
+            token,
+        )
+        .await;
         assert_eq!(
             result.unwrap_err().kind,
             if cancel_it {

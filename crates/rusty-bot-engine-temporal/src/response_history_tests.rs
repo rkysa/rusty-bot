@@ -244,6 +244,7 @@ async fn rich_activity_returns_authoritative_entry_not_preview() {
         .generate_with_progress(
             GenerateInput {
                 model: "fake".into(),
+                tools: vec![],
                 message_id: "response".into(),
                 history: ChatHistory {
                     schema_version: 1,

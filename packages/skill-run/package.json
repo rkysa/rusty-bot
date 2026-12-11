@@ -1,0 +1,18 @@
+{
+  "name": "@rusty-bot/skill-run",
+  "version": "0.1.0",
+  "description": "Run pinned JavaScript skill bundles in isolated QuickJS/Wasm",
+  "license": "MIT",
+  "os": ["linux"],
+  "cpu": ["x64", "arm64"],
+  "bin": { "skill-run": "bin/skill-run" },
+  "files": [
+    "bin/skill-run",
+    "runner/linux-x64/skill-run",
+    "runner/linux-arm64/skill-run",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.txt",
+    "licenses/"
+  ],
+  "publishConfig": { "access": "public" }
+}

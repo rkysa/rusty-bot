@@ -1,4 +1,6 @@
 #![doc = include_str!("../README.md")]
+mod attempts;
+pub use attempts::{AttemptEvent, AttemptStage, AttemptTap, PhaseTimeouts};
 mod credentials;
 mod embeddings;
 pub use embeddings::{
@@ -7,14 +9,24 @@ pub use embeddings::{
 };
 #[cfg(test)]
 mod embedding_tests;
+pub mod image_normalize;
 pub mod image_validation;
+mod tool_media;
+#[cfg(test)]
+mod tool_media_tests;
+pub use tool_media::ToolImagePolicy;
 mod model_types;
 pub use credentials::{
     CredentialRequest, CredentialResolver, ProviderCredential, StaticCredentialResolver,
 };
-pub use model_types::{ImageLimits, ModelError, ModelErrorKind, ToolSpec, MAX_TOOL_IMAGE_BYTES};
+pub use model_types::{ImageLimits, MAX_TOOL_IMAGE_BYTES};
+pub use rusty_bot_messages::ToolSpec;
 pub use rusty_bot_messages as messages;
 pub use rusty_bot_messages as rusty_bot_session;
+pub use rusty_bot_messages::{
+    EffectCertainty, FailureContext, FailurePhase, ModelError, ModelErrorCause, ModelErrorKind,
+    RecoveryDisposition,
+};
 mod batch;
 pub use batch::{
     BatchCounts, BatchHandle, BatchItemResult, BatchJob, BatchOutcome, BatchProvider, BatchRequest,
@@ -29,8 +41,8 @@ mod estimation_tests;
 pub use capabilities::ModelCapabilities;
 mod convenience;
 pub use convenience::{
-    generate, generate_structured, Observation, ObservedOperation, ObservedProvider, Observer,
-    StructuredResponse,
+    generate, generate_structured, parse_structured, Observation, ObservedOperation,
+    ObservedProvider, Observer, StructuredResponse,
 };
 mod cache;
 #[cfg(test)]
@@ -172,7 +184,8 @@ pub struct ToolOptions {
 }
 
 /// Provider-native output constraint. Use `generate_structured` for checked typed output.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "format", rename_all = "snake_case")]
 pub enum OutputFormat {
     #[default]
     Text,
@@ -192,9 +205,15 @@ pub struct ProviderConfig {
     /// Bounds the whole operation, including validation, resolution and downstream backpressure.
     /// A bounded, noninterruptible CPU validation job may finish after timeout or cancellation.
     pub timeout: Duration,
+    /// Optional tighter limits within the whole generation deadline.
+    pub phase_timeouts: PhaseTimeouts,
+    /// Nonblocking diagnostic events for physical native generation attempts.
+    pub attempt_tap: Option<AttemptTap>,
     /// Retry settings for transient errors before any event is emitted.
     pub retry: RetryPolicy,
     pub max_output_tokens: u32,
+    /// Capabilities of the configured model for images returned by tools.
+    pub tool_images: ToolImagePolicy,
     /// Legacy Anthropic thinking budget; mutually exclusive with non-default `reasoning`.
     pub thinking_budget: Option<u32>,
     pub reasoning: Reasoning,
@@ -224,8 +243,11 @@ impl ProviderConfig {
             endpoint: endpoint.into(),
             model: model.into(),
             timeout: Duration::from_secs(120),
+            phase_timeouts: PhaseTimeouts::default(),
+            attempt_tap: None,
             retry: RetryPolicy::default(),
             max_output_tokens: 4096,
+            tool_images: ToolImagePolicy::default(),
             thinking_budget: None,
             reasoning: Reasoning::Default,
             temperature: None,
@@ -264,8 +286,34 @@ pub trait Provider: Send + Sync {
     fn output_format(&self) -> &OutputFormat {
         &OutputFormat::Text
     }
+    /// Configured maximum output tokens, if known. This is not the model's
+    /// combined input/output context window.
+    fn max_output_tokens(&self) -> Option<u32> {
+        None
+    }
     /// Optional whole-operation budget, also honored by observation wrappers.
     fn operation_timeout(&self) -> Option<Duration> {
+        None
+    }
+    /// Upper bound on physical sends for one stream invocation, including retries.
+    /// None means the adapter cannot participate in a hard attempt budget.
+    fn max_wire_attempts(&self) -> Option<u32> {
+        None
+    }
+    /// Create an operation-scoped provider with a lower configured output ceiling.
+    fn capped(&self, _cap: u32) -> Result<Arc<dyn Provider>, ModelError> {
+        Err(ModelError::unsupported(
+            "adapter does not support lowering the output ceiling",
+        ))
+    }
+    /// Whether the adapter's offline translation enforces the complete tool catalog and
+    /// configured output format. Opaque adapters are not automatic fallback targets.
+    fn supports_checked_fallback(&self) -> bool {
+        false
+    }
+    /// Scope tool configuration to a final-answer correction. Returning None means
+    /// the adapter has no persistent tool controls: an empty request catalog is sufficient.
+    fn for_answer_repair(&self) -> Option<Arc<dyn Provider>> {
         None
     }
     /// Strict offline translation, performed before credential resolution or HTTP.
@@ -283,6 +331,7 @@ pub trait Provider: Send + Sync {
     ) -> Result<HistoryEntry, ModelError>;
 }
 
+#[derive(Clone)]
 struct Client {
     config: ProviderConfig,
     api: Api,
@@ -297,6 +346,7 @@ impl Client {
     ) -> Result<Self, ModelError> {
         if config.model.trim().is_empty()
             || config.timeout.is_zero()
+            || !config.phase_timeouts.valid(config.timeout)
             || config.max_output_tokens == 0
             || (api != Api::Chat
                 && config.chat_stream_termination != ChatStreamTermination::RequireDone)
@@ -313,7 +363,12 @@ impl Client {
         };
         request::validate_config(api, &config)?;
         let discovery = discovery::Discovery::new(&config, api, resolver.clone())?;
-        let transport = NativeTransport::with_auth(&config.endpoint, resolver, auth)?;
+        let transport = NativeTransport::configured(
+            &config.endpoint,
+            resolver,
+            auth,
+            config.phase_timeouts.connect,
+        )?;
         Ok(Self {
             config,
             api,
@@ -338,12 +393,13 @@ impl Client {
             biased;
             _ = cancel.cancelled() => Err(ModelError::cancelled()),
             result = tokio::time::timeout_at(deadline, async {
+                let timed_out = || attempts::timeout_error(ModelErrorCause::Deadline);
                 // The borrowed request must be owned before moving it to a 'static worker.
                 let owned = request.clone();
                 // Cloning borrowed input cannot be preempted, but it must not
                 // buy a new validation or HTTP budget after the deadline.
                 if tokio::time::Instant::now() >= deadline {
-                    return Err(ModelError::new(ModelErrorKind::Network, "provider operation timed out", false));
+                    return Err(timed_out());
                 }
                 if child.is_cancelled() {
                     return Err(ModelError::cancelled());
@@ -354,14 +410,14 @@ impl Client {
                     .await
                     .map_err(|_| invalid("request validation failed"))??;
                 if tokio::time::Instant::now() >= deadline {
-                    return Err(ModelError::new(ModelErrorKind::Network, "provider operation timed out", false));
+                    return Err(timed_out());
                 }
                 if child.is_cancelled() {
                     return Err(ModelError::cancelled());
                 }
                 self.retry_stream(request, &body, &events, child.clone(), deadline).await
             }) =>
-                result.unwrap_or_else(|_| Err(ModelError::new(ModelErrorKind::Network, "provider operation timed out", false))),
+                result.unwrap_or_else(|_| Err(attempts::timeout_error(ModelErrorCause::Deadline))),
         };
         child.cancel();
         // Errors are returned, not delivered through a potentially blocked event sink.
@@ -375,29 +431,53 @@ impl Client {
         cancel: CancellationToken,
         deadline: tokio::time::Instant,
     ) -> Result<HistoryEntry, ModelError> {
+        let operation = attempts::operation_id();
         for retry in 0..=self.config.retry.retries {
             if cancel.is_cancelled() {
                 return Err(ModelError::cancelled());
             }
             if tokio::time::Instant::now() >= deadline {
-                return Err(ModelError::new(
-                    ModelErrorKind::Network,
-                    "provider operation timed out",
-                    false,
-                ));
+                return Err(attempts::timeout_error(ModelErrorCause::Deadline));
             }
             let mut emitted = false;
-            match self
-                .run(request, body, events, cancel.clone(), &mut emitted)
-                .await
-            {
+            let mut trace = attempts::Attempt::new(
+                self.config.attempt_tap.as_ref(),
+                operation,
+                retry.saturating_add(1),
+                self.config.phase_timeouts.first_event,
+            );
+            let mut result = self
+                .run(
+                    request,
+                    body,
+                    events,
+                    cancel.clone(),
+                    &mut emitted,
+                    &mut trace,
+                )
+                .await;
+            if let Err(err) = &mut result {
+                err.error.wire_attempt = trace.sent_ordinal();
+            }
+            trace.finish(result.as_ref().err().map(|e| e.error.as_ref()), emitted);
+            match result {
                 Ok(entry) => return Ok(entry),
                 Err(error)
                     if !emitted && retry < self.config.retry.retries && error.retryable() =>
                 {
-                    retry::sleep(self.config.retry.delay(retry, error.retry_after)).await;
+                    let delay = self.config.retry.delay(retry, error.retry_after);
+                    if delay >= deadline.saturating_duration_since(tokio::time::Instant::now()) {
+                        return Err(ModelError {
+                            status: error.error.status,
+                            provider_request_id: error.error.provider_request_id,
+                            retry_after_ms: error.error.retry_after_ms,
+                            wire_attempt: error.error.wire_attempt,
+                            ..attempts::timeout_error(ModelErrorCause::Deadline)
+                        });
+                    }
+                    retry::sleep(delay).await;
                 }
-                Err(error) => return Err(error.error),
+                Err(error) => return Err(*error.error),
             }
         }
         unreachable!()
@@ -409,11 +489,21 @@ impl Client {
         events: &mpsc::Sender<MessageStreamEvent>,
         cancel: CancellationToken,
         emitted: &mut bool,
+        trace: &mut attempts::Attempt<'_>,
     ) -> Result<HistoryEntry, retry::AttemptError> {
-        let mut response = self
-            .transport
-            .post(self.api.provider(), &self.config.model, body, cancel)
-            .await?;
+        let mut until = trace.first;
+        let mut response = attempts::bounded(
+            until,
+            ModelErrorCause::FirstEventTimeout,
+            self.transport.post(
+                self.api.provider(),
+                &self.config.model,
+                body,
+                cancel,
+                Some(trace),
+            ),
+        )
+        .await??;
         let mut sse = sse::Sse::default();
         let mut decoder = wire::Decoder::new(self.api, &self.config.model, &request.message_id);
         response.check_value(
@@ -421,10 +511,18 @@ impl Client {
         )?;
         let mut sequence = 0;
         let mut suffix = String::new();
-        while let Some(chunk) = response
-            .next_chunk()
-            .await
-            .map_err(|e| stream_error(e, &response))?
+        while let Some(chunk) = attempts::bounded(
+            until,
+            if *emitted {
+                ModelErrorCause::IdleTimeout
+            } else {
+                ModelErrorCause::FirstEventTimeout
+            },
+            response.next_chunk(),
+        )
+        .await
+        .and_then(|r| r)
+        .map_err(|e| stream_error(e, &response))?
         {
             for data in sse.push(&chunk).map_err(|e| stream_error(e, &response))? {
                 for event in decoder
@@ -434,6 +532,11 @@ impl Client {
                     check_event(&response, &mut suffix, &event)?;
                     start(events, &request.message_id, &mut sequence, emitted).await?;
                     send(events, &request.message_id, &mut sequence, event).await?;
+                    until = self
+                        .config
+                        .phase_timeouts
+                        .stream_idle
+                        .and_then(|d| tokio::time::Instant::now().checked_add(d));
                 }
             }
         }
@@ -667,8 +770,36 @@ macro_rules! provider {
             fn provider_id(&self) -> Option<&str> {
                 Some(self.0.api.provider())
             }
+            fn max_output_tokens(&self) -> Option<u32> {
+                Some(self.0.config.max_output_tokens)
+            }
             fn operation_timeout(&self) -> Option<Duration> {
                 Some(self.0.config.timeout)
+            }
+            fn supports_checked_fallback(&self) -> bool {
+                true
+            }
+            fn for_answer_repair(&self) -> Option<Arc<dyn Provider>> {
+                let mut client = self.0.clone();
+                client.config.tool_choice = ToolChoice::Auto;
+                client.config.tool_options.clear();
+                client.config.parallel_tool_calls = None;
+                Some(Arc::new(Self(client)))
+            }
+            fn max_wire_attempts(&self) -> Option<u32> {
+                self.0.config.retry.retries.checked_add(1)
+            }
+            fn capped(&self, cap: u32) -> Result<Arc<dyn Provider>, ModelError> {
+                if cap == 0
+                    || cap > self.0.config.max_output_tokens
+                    || self.0.config.thinking_budget.is_some_and(|b| b >= cap)
+                {
+                    return Err(invalid("invalid output ceiling"));
+                }
+                let mut client = self.0.clone();
+                client.config.max_output_tokens = cap;
+                request::validate_config(client.api, &client.config)?;
+                Ok(Arc::new(Self(client)))
             }
             fn output_format(&self) -> &OutputFormat {
                 &self.0.config.output_format

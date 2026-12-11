@@ -1,0 +1,35 @@
+[package]
+name = "rusty-bot-object-tools"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[features]
+eval = ["dep:rusty-bot-object-eval"]
+
+[dependencies]
+async-trait.workspace = true
+base64 = "0.22"
+bytes.workspace = true
+futures.workspace = true
+globset = "0.4"
+ignore = "0.4"
+regex.workspace = true
+rusty-bot-durable-tool = { path = "../rusty-bot-durable-tool" }
+rusty-bot-file-tools = { path = "../rusty-bot-file-tools" }
+rusty-bot-object-eval = { path = "../rusty-bot-object-eval", optional = true }
+rusty-bot-objects = { path = "../rusty-bot-objects" }
+rusty-bot-providers = { path = "../rusty-bot-providers" }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+rusty-bot-workspace = { path = "../rusty-bot-workspace" }
+tokio-util.workspace = true
+
+[dev-dependencies]
+rusty-bot-engine-temporal = { path = "../rusty-bot-engine-temporal" }
+image = { version = "0.25", default-features = false, features = ["png"] }
+jsonschema.workspace = true
+rusty-bot-session = { path = "../rusty-bot-session" }
+rusty-bot-sandbox-tools = { path = "../rusty-bot-sandbox-tools" }
+tokio.workspace = true

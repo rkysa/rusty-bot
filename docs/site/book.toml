@@ -1,0 +1,18 @@
+[book]
+title = "Rusty Bot SDK"
+description = "Install, use, extend, and operate the Rusty Bot agent SDK."
+language = "en"
+src = "src"
+
+[rust]
+edition = "2021"
+
+[build]
+build-dir = "book"
+create-missing = false
+
+[output.html]
+no-section-label = true
+
+[output.html.playground]
+runnable = false

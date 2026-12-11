@@ -202,8 +202,21 @@ pub(crate) fn build(
     let mut system = Vec::new();
     let mut seen_conversation = false;
     let mut image_bytes = 0usize;
+    let mut tool_results = crate::tool_media::Group::default();
     for entry in &req.history.entries {
         let message = &entry.message;
+        if let M::Tool {
+            call_id,
+            content,
+            is_error,
+            ..
+        } = message
+        {
+            seen_conversation = true;
+            tool_results.push(api, &config.tool_images, call_id, content, *is_error)?;
+            continue;
+        }
+        tool_results.flush(api, &mut messages);
         if api == Api::Anthropic && matches!(message, M::System { .. }) {
             if seen_conversation {
                 return Err(unsupported());
@@ -241,22 +254,6 @@ pub(crate) fn build(
                 }
                 Api::Anthropic => messages.push(json!({"role":"assistant", "content":replay})),
                 _ => messages.push(replay),
-            }
-            continue;
-        }
-        if let M::Tool {
-            call_id,
-            content,
-            is_error,
-            ..
-        } = message
-        {
-            let text = text(content)?;
-            match api {
-                Api::Responses if !is_error => messages.push(json!({"type":"function_call_output", "call_id":call_id, "output":text})),
-                Api::Anthropic => messages.push(json!({"role":"user", "content":[{"type":"tool_result", "tool_use_id":call_id, "content":text, "is_error":is_error}]})),
-                Api::Chat | Api::Deepseek if !is_error => messages.push(json!({"role":"tool", "tool_call_id":call_id, "content":text})),
-                _ => return Err(unsupported()),
             }
             continue;
         }
@@ -346,6 +343,7 @@ pub(crate) fn build(
             }
         }
     }
+    tool_results.flush(api, &mut messages);
     let tools: Vec<_> = req.tools.iter().map(|t| {
         let mut tool = match api {
             Api::Responses => json!({"type":"function", "name":t.name, "description":t.description, "parameters":t.parameters}),

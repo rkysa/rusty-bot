@@ -29,13 +29,13 @@ impl RetryPolicy {
     }
 }
 pub(crate) struct AttemptError {
-    pub error: ModelError,
+    pub error: Box<ModelError>,
     pub retry_after: Option<Duration>,
 }
 impl From<ModelError> for AttemptError {
     fn from(error: ModelError) -> Self {
         Self {
-            error,
+            error: Box::new(error),
             retry_after: None,
         }
     }

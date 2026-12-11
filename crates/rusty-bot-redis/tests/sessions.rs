@@ -1,4 +1,4 @@
-//! Opt-in Redis contract test. Uses only one UUID-scoped key and deletes it afterward.
+//! Opt-in Redis contract tests. Use a UUID-scoped keyspace and clean up afterward.
 use redis::AsyncConnectionConfig;
 use rusty_bot_redis::RedisSessionStorage;
 use rusty_bot_session::*;
@@ -31,6 +31,7 @@ async fn exercise(a: &dyn SessionStorage, b: &dyn SessionStorage, id: &str) {
         Err(StorageError::NotFound)
     ));
     let config = SessionConfig {
+        workspace: None,
         id: id.into(),
         model: "fake".into(),
         namespace: "default".into(),
@@ -190,7 +191,7 @@ async fn same_contract_runs_on_memory() {
 }
 
 #[tokio::test]
-#[ignore = "requires RUSTY_TEST_REDIS_URL; writes/deletes one unique test key"]
+#[ignore = "requires RUSTY_TEST_REDIS_URL; writes/deletes only UUID-scoped test keys"]
 async fn redis_session_transactions_and_reconnect() {
     let url = std::env::var("RUSTY_TEST_REDIS_URL").expect("Redis test URL");
     // Do not print the URL or credential-bearing connection errors.
@@ -199,15 +200,17 @@ async fn redis_session_transactions_and_reconnect() {
     let a = storage(&client, prefix.clone()).await;
     let b = storage(&client, prefix.clone()).await;
     let result = tokio::spawn(async move {
+        storage_conformance::verify(&a, &b, "redis-shared-contract").await.unwrap();
         exercise(&a, &b, "redis-contract").await;
     })
     .await;
-    // Reconnect with a new client, even if a contract assertion failed; clean only our key.
+    // Reconnect with a new client even if an assertion failed; clean only our keys.
     let reopened = storage(&client, prefix).await;
     let persisted = reopened.read("redis-contract").await;
     let mut connection = client.get_multiplexed_async_connection().await.unwrap();
     let _: usize = redis::cmd("DEL")
         .arg(reopened.session_key("redis-contract"))
+        .arg(reopened.session_key("redis-shared-contract"))
         .query_async(&mut connection)
         .await
         .unwrap();

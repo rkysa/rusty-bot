@@ -398,6 +398,60 @@ fn responses_authoritative_order_and_encrypted_replay() {
     assert_eq!(body["store"], false);
 }
 #[test]
+fn provider_decoders_accept_more_than_128_ordered_tool_calls() {
+    let indexes = 0..140;
+    let chat_calls = indexes
+        .clone()
+        .map(|i| {
+            json!({
+                "index":i,"id":format!("call-{i}"),"type":"function",
+                "function":{"name":"lookup","arguments":"{}"},
+            })
+        })
+        .collect::<Vec<_>>();
+    let chat_frames = vec![chat(json!({"tool_calls":chat_calls}), json!("tool_calls"))];
+    let mut anthropic = vec![anthropic_frames().remove(0)];
+    let mut responses = vec![responses_frames().remove(0)];
+    let mut items = Vec::new();
+    for i in indexes.clone() {
+        let call_id = format!("call-{i}");
+        anthropic.push(json!({"type":"content_block_start","index":i,
+            "content_block":{"type":"tool_use","id":call_id,"name":"lookup","input":{}}}));
+        anthropic.push(json!({"type":"content_block_stop","index":i}));
+        let item = json!({"id":format!("f-{i}"),"type":"function_call","status":"completed","call_id":call_id,"name":"lookup","arguments":"{}"});
+        responses.push(json!({"type":"response.output_item.added","output_index":i,"item":{"id":item["id"],"type":"function_call"}}));
+        responses.push(json!({"type":"response.output_item.done","output_index":i,"item":item}));
+        items.push(item);
+    }
+    anthropic.push(json!({"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":500}}));
+    anthropic.push(json!({"type":"message_stop"}));
+    responses.push(json!({"type":"response.completed","response":{"id":"resp1","model":"actual-model","status":"completed","output":items,"usage":{"input_tokens":7,"output_tokens":500,"total_tokens":507}}}));
+    for (api, frames, done) in [
+        (Api::Chat, chat_frames.clone(), true),
+        (Api::Deepseek, chat_frames, true),
+        (Api::Anthropic, anthropic, false),
+        (Api::Responses, responses, false),
+    ] {
+        let (entry, _) = decode(api, frames, done);
+        assert_eq!(
+            entry
+                .message
+                .tool_calls()
+                .map(|call| call.id.clone())
+                .collect::<Vec<_>>(),
+            indexes
+                .clone()
+                .map(|i| format!("call-{i}"))
+                .collect::<Vec<_>>()
+        );
+    }
+    let mut decoder = wire::Decoder::new(Api::Chat, "fixture", "answer");
+    assert!(decoder
+        .push(&chat(json!({"tool_calls":[{"index":139}]}), json!("tool_calls")).to_string())
+        .is_err());
+}
+
+#[test]
 fn malformed_calls_are_nonexecutable_and_not_replayed() {
     let (entry, _) = decode(
         Api::Chat,

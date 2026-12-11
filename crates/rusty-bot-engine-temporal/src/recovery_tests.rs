@@ -46,6 +46,7 @@ async fn fault_storage_intercepts_legacy_and_canonical_finishes_offline() {
                 after_write,
             };
             let config = rusty_bot_session::SessionConfig {
+                workspace: None,
                 id: "session".into(),
                 model: "fake".into(),
                 namespace: "default".into(),

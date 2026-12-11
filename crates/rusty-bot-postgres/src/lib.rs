@@ -4,6 +4,8 @@
 //! application supplies a connection pool and explicitly initializes the schema;
 //! this crate does not configure credentials or create databases.
 
+mod session_history;
 pub mod sessions;
+mod sessions_per_turn;
 
 pub use sessions::PgSessionStorage;

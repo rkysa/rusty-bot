@@ -358,7 +358,7 @@ impl EmbeddingProvider for OpenAIEmbeddingProvider {
                     match self.attempt(&body, request, child.clone(), &id).await {
                         Ok(result) => return Ok(result),
                         Err(error) if attempt < self.config.retry.retries && error.retryable() => retry::sleep(self.config.retry.delay(attempt, error.retry_after)).await,
-                        Err(error) => return Err(error.error),
+                        Err(error) => return Err(*error.error),
                     }
                 }
                 unreachable!()

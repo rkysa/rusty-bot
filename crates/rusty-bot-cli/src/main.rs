@@ -1,7 +1,9 @@
-//! Initial terminal host for the Temporal-only SDK. No tool execution yet.
+//! Test terminal host for the Temporal SDK, with optional Daytona workspace tools.
+mod daytona;
+
 use rusty_bot_core::ProviderCredential;
 use rusty_bot_engine_temporal::{
-    ChatMessage, Engine, EngineOptions, EngineResult, Session, TurnResult,
+    ChatMessage, Engine, EngineOptions, EngineResult, PingTool, Session, TurnResult,
 };
 use rusty_bot_providers::{
     AnthropicProvider, ChatStreamTermination, DeepseekProvider, OpenAIProtocol, OpenAIProvider,
@@ -15,7 +17,7 @@ use std::{
 use tokio::io::{AsyncBufReadExt, BufReader};
 
 const TEMPORAL: &str = "http://100.88.152.92:7233";
-const TASK_QUEUE: &str = "rusty-bot-chat-v3-rich";
+const TASK_QUEUE: &str = "rusty-bot-chat-v3";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum ProviderChoice {
@@ -103,6 +105,7 @@ fn task_queue(provider: ProviderChoice, model: &str) -> EngineResult<String> {
     for byte in model.as_bytes() {
         write!(&mut queue, "{byte:02x}").expect("writing to a String cannot fail");
     }
+    queue.push_str("-tools-v1");
     Ok(queue)
 }
 
@@ -120,17 +123,23 @@ fn local_credentials() -> EngineResult<std::collections::BTreeMap<String, String
     }
 }
 
-fn credential(
+fn local_setting(
     local: &std::collections::BTreeMap<String, String>,
     name: &str,
-) -> EngineResult<String> {
+) -> EngineResult<Option<String>> {
     let value = match std::env::var(name) {
         Ok(value) => Some(value),
         Err(std::env::VarError::NotPresent) => local.get(name).cloned(),
         Err(_) => return Err(format!("invalid {name} (value redacted)").into()),
     };
-    value
-        .filter(|value| !value.trim().is_empty())
+    Ok(value.filter(|value| !value.trim().is_empty()))
+}
+
+fn credential(
+    local: &std::collections::BTreeMap<String, String>,
+    name: &str,
+) -> EngineResult<String> {
+    local_setting(local, name)?
         .ok_or_else(|| format!("set {name} in the environment or crates/rusty-bot-cli/.env").into())
 }
 
@@ -147,9 +156,10 @@ struct Args {
     session_id: Option<String>,
     provider: ProviderChoice,
     model: Option<String>,
+    daytona_id: Option<String>,
 }
 
-const USAGE: &str = "usage: rusty-bot-cli [--session <id>] [--prompt \"message\"] [--provider openai|anthropic|deepseek|router] [--model <model>] [--help]";
+const USAGE: &str = "usage: rusty-bot-cli [--session <id>] [--prompt \"message\"] [--provider openai|anthropic|deepseek|router] [--model <model>] [--daytona <sandbox-id>] [--help]";
 
 fn parse_args(args: Vec<String>) -> EngineResult<Args> {
     if matches!(args.as_slice(), [flag] if flag == "--help" || flag == "-h") {
@@ -158,6 +168,7 @@ fn parse_args(args: Vec<String>) -> EngineResult<Args> {
             session_id: None,
             provider: ProviderChoice::default(),
             model: None,
+            daytona_id: None,
         });
     }
     let mut args = args.into_iter();
@@ -165,12 +176,14 @@ fn parse_args(args: Vec<String>) -> EngineResult<Args> {
     let mut prompt = None;
     let mut provider = None;
     let mut model = None;
+    let mut daytona_id = None;
     while let Some(flag) = args.next() {
         let slot = match flag.as_str() {
             "--session" if session_id.is_none() => &mut session_id,
             "--prompt" if prompt.is_none() => &mut prompt,
             "--provider" if provider.is_none() => &mut provider,
             "--model" if model.is_none() => &mut model,
+            "--daytona" if daytona_id.is_none() => &mut daytona_id,
             _ => return Err(USAGE.into()),
         };
         let value = args.next().ok_or(USAGE)?;
@@ -188,6 +201,7 @@ fn parse_args(args: Vec<String>) -> EngineResult<Args> {
             .transpose()?
             .unwrap_or_default(),
         model,
+        daytona_id,
     })
 }
 
@@ -228,7 +242,9 @@ async fn turn(session: &Session, text: String) -> EngineResult<()> {
                         return Ok(());
                     }
                     TurnResult::ModelFailed(error) => return Err(format!("model failed: {error}").into()),
+                    TurnResult::Stopped(stop) => return Err(stop.to_string().into()),
                     TurnResult::Rejected(reason) => return Err(format!("turn rejected: {reason}").into()),
+                    TurnResult::AdmissionRejected(reason) => return Err(reason.into()),
                     TurnResult::RollingOver => unreachable!("Session follows rollover internally"),
                 }
             }
@@ -281,17 +297,26 @@ async fn main() -> EngineResult<()> {
         session_id: requested_id,
         provider: provider_choice,
         model,
+        daytona_id,
     } = parse_args(std::env::args().skip(1).collect())?;
     if mode == Mode::Help {
         println!(
-            "{USAGE}\nNo flags: interactive text chat with a new UUID-based session ID. /quit or EOF closes it.\nUse --session <id> to create or reopen a named conversation; combine with --prompt for one turn.\nDefault provider: router (cx/gpt-6-luna). Select openai, anthropic, deepseek or router with --provider; override the provider default with --model.\nTemporal {TEMPORAL} (default namespace), queue {TASK_QUEUE}-<provider>-<hex-model>; PostgreSQL: rusty_bot_sessions. Models are limited to 80 UTF-8 bytes.\nThis makes real LLM requests; transcripts are stored in PostgreSQL and Temporal history."
+            "{USAGE}\nNo flags: interactive text chat with a new UUID-based session ID. /quit or EOF closes it.\nUse --session <id> to create or reopen a named conversation; combine with --prompt for one turn.\nDefault provider: router (cx/gpt-6-luna). Select openai, anthropic, deepseek or router with --provider; override the provider default with --model.\nUse --daytona <sandbox-id> to register the seven sandbox tools on an existing v2 sandbox; otherwise only ping is registered.\nTemporal {TEMPORAL} (default namespace); PostgreSQL: rusty_bot_sessions. Models are limited to 80 UTF-8 bytes.\nThis makes real LLM requests; transcripts are stored in PostgreSQL and Temporal history."
         );
         return Ok(());
     }
     let (_, default_model, key_name) = provider_choice.settings();
     let model = model.unwrap_or_else(|| default_model.into());
-    let queue = task_queue(provider_choice, &model)?;
+    let base_queue = task_queue(provider_choice, &model)?;
     let credentials = local_credentials()?;
+    let daytona = daytona_id
+        .as_deref()
+        .map(|id| daytona::DaytonaWorkspace::load(&credentials, id))
+        .transpose()?;
+    let queue = match &daytona {
+        Some(workspace) => daytona::workspace_queue(&base_queue, &workspace.queue_scope),
+        None => base_queue,
+    };
     let provider = provider_choice.build(&model, credential(&credentials, key_name)?)?;
     let postgres_password = credential(&credentials, "POSTGRES_PASSWORD")?;
     // Caller configuration, never part of SDK defaults or Temporal payloads.
@@ -320,6 +345,12 @@ async fn main() -> EngineResult<()> {
         storage,
     )
     .await?;
+    let engine = match daytona {
+        Some(workspace) => engine
+            .with_workspace(workspace.binding)?
+            .with_tools(daytona::sandbox_tools())?,
+        None => engine.with_tools(vec![Arc::new(PingTool)])?,
+    };
     let mut outcome: EngineResult<()> = Err("worker stopped unexpectedly".into());
     engine.run_until(async {
         outcome = async {
@@ -360,7 +391,8 @@ mod tests {
                 mode: Mode::Chat,
                 session_id: None,
                 provider: ProviderChoice::Router,
-                model: None
+                model: None,
+                daytona_id: None,
             }
         );
         for help in ["--help", "-h"] {
@@ -372,7 +404,8 @@ mod tests {
                 mode: Mode::Prompt("hello".into()),
                 session_id: None,
                 provider: ProviderChoice::Router,
-                model: None
+                model: None,
+                daytona_id: None,
             }
         );
     }
@@ -385,7 +418,8 @@ mod tests {
                 mode: Mode::Chat,
                 session_id: Some("my-chat".into()),
                 provider: ProviderChoice::Router,
-                model: None
+                model: None,
+                daytona_id: None,
             }
         );
         for args in [
@@ -398,10 +432,19 @@ mod tests {
                     mode: Mode::Prompt("hello".into()),
                     session_id: Some("my-chat".into()),
                     provider: ProviderChoice::Router,
-                    model: None
+                    model: None,
+                    daytona_id: None,
                 }
             );
         }
+    }
+
+    #[test]
+    fn daytona_is_opt_in_and_preserves_the_existing_sandbox_id() {
+        assert!(parse(&[]).unwrap().daytona_id.is_none());
+        let args = parse(&["--daytona", "sandbox-123", "--prompt", "hello"]).unwrap();
+        assert_eq!(args.daytona_id.as_deref(), Some("sandbox-123"));
+        assert_eq!(args.mode, Mode::Prompt("hello".into()));
     }
 
     #[test]
@@ -481,6 +524,9 @@ mod tests {
             vec!["--model", "  "],
             vec!["--model", "--provider", "router"],
             vec!["--model", "a", "--model", "b"],
+            vec!["--daytona"],
+            vec!["--daytona", " "],
+            vec!["--daytona", "a", "--daytona", "b"],
             vec!["--help", "--provider", "router"],
         ] {
             assert!(parse(&args).is_err(), "accepted {args:?}");
@@ -491,7 +537,7 @@ mod tests {
     fn queues_are_stable_scoped_and_bounded() {
         assert_eq!(
             task_queue(ProviderChoice::Router, "cx/é").unwrap(),
-            "rusty-bot-chat-v3-rich-router-63782fc3a9"
+            "rusty-bot-chat-v3-router-63782fc3a9-tools-v1"
         );
         assert_ne!(
             task_queue(ProviderChoice::Router, "a").unwrap(),

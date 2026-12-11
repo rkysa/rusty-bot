@@ -79,31 +79,72 @@ fn unknown_stream_fields_and_citations_are_not_dropped() {
     assert!(d.push(&chat(json!({"tool_calls":[{"index":0,"id":"t","type":"function","function":{"name":"lookup","arguments":"{}","rich_unknown":"must_not_discard"}}]}),json!("tool_calls")).to_string()).is_err());
 }
 #[test]
-fn unsupported_tool_errors_and_unresolved_history() {
-    let call = rusty_bot_messages::ToolInvocation {
-        id: "t".into(),
-        name: "lookup".into(),
-        arguments: json!({}),
+fn tool_results_preserve_call_id_and_distinguish_errors_from_success() {
+    let assistant = M::Assistant {
+        content: vec![B::ToolCall {
+            call: rusty_bot_messages::ToolInvocation {
+                id: "t".into(),
+                name: "lookup".into(),
+                arguments: json!({}),
+            },
+        }],
     };
-    let unresolved = request(vec![M::Assistant {
-        content: vec![B::ToolCall { call: call.clone() }],
-    }]);
+    let diagnostic = "résultat\nnot found";
     for api in [Api::Responses, Api::Chat, Api::Anthropic, Api::Deepseek] {
+        let unresolved = request(vec![assistant.clone()]);
         assert!(request::build(api, &config(), &unresolved).is_err());
-    }
-    let req = request(vec![
-        M::Assistant {
-            content: vec![B::ToolCall { call }],
-        },
-        M::Tool {
-            call_id: "t".into(),
-            name: "lookup".into(),
-            content: vec![B::text("failed")],
-            is_error: true,
-        },
-    ]);
-    for api in [Api::Responses, Api::Chat, Api::Deepseek] {
-        assert!(request::build(api, &config(), &req).is_err());
+
+        for is_error in [false, true] {
+            let req = request(vec![
+                M::user("lookup"),
+                assistant.clone(),
+                M::Tool {
+                    call_id: "t".into(),
+                    name: "lookup".into(),
+                    content: vec![B::text(diagnostic)],
+                    is_error,
+                },
+            ]);
+            let body = request::build(api, &config(), &req).unwrap();
+            let text = if is_error {
+                format!("Tool error: {diagnostic}")
+            } else {
+                diagnostic.to_owned()
+            };
+            match api {
+                Api::Responses => assert_eq!(
+                    body["input"][2],
+                    json!({"type":"function_call_output", "call_id":"t", "output":text})
+                ),
+                Api::Chat | Api::Deepseek => assert_eq!(
+                    body["messages"][2],
+                    json!({"role":"tool", "tool_call_id":"t", "content":text})
+                ),
+                Api::Anthropic => assert_eq!(
+                    body["messages"][2],
+                    json!({"role":"user", "content":[{"type":"tool_result", "tool_use_id":"t", "content":diagnostic, "is_error":is_error}]})
+                ),
+            }
+        }
+
+        let rich_error = request(vec![
+            assistant.clone(),
+            M::Tool {
+                call_id: "t".into(),
+                name: "lookup".into(),
+                content: vec![B::Json {
+                    value: json!({"message":"not found"}),
+                }],
+                is_error: true,
+            },
+        ]);
+        rich_error.history.validate_complete().unwrap();
+        assert_eq!(
+            request::build(api, &config(), &rich_error)
+                .unwrap_err()
+                .kind,
+            ModelErrorKind::Unsupported
+        );
     }
 }
 

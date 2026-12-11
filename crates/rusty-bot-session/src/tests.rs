@@ -2,6 +2,7 @@ use super::*;
 fn session() -> StoredSession {
     StoredSession::new(
         SessionConfig {
+            workspace: None,
             id: "session".into(),
             model: "model".into(),
             namespace: "default".into(),
@@ -145,4 +146,44 @@ fn message_types_are_shared_with_messages_crate() {
     let entry: crate::HistoryEntry = rusty_bot_messages::HistoryEntry::completed("id", message);
     let status: crate::MessageStatus = rusty_bot_messages::MessageStatus::Completed;
     assert_eq!(entry.status, status);
+}
+
+#[test]
+fn legacy_config_defaults_workspace_and_identity_roundtrips() {
+    let config = session().config;
+    let mut json = serde_json::to_value(&config).unwrap();
+    json.as_object_mut().unwrap().remove("workspace");
+    let decoded: SessionConfig = serde_json::from_value(json).unwrap();
+    assert_eq!(decoded.workspace, None);
+    let mut bound = decoded;
+    bound.workspace = Some(rusty_bot_workspace::WorkspaceRef::new("shell", "one").unwrap());
+    assert_eq!(
+        serde_json::from_str::<SessionConfig>(&serde_json::to_string(&bound).unwrap()).unwrap(),
+        bound
+    );
+}
+#[tokio::test]
+async fn session_workspace_binding_cannot_be_changed_on_create() {
+    let store = MemorySessionStorage::default();
+    let mut original = session();
+    original.config.workspace =
+        Some(rusty_bot_workspace::WorkspaceRef::new("shell", "one").unwrap());
+    store.create(original.clone()).await.unwrap();
+    let mut changed = original.clone();
+    changed.config.workspace =
+        Some(rusty_bot_workspace::WorkspaceRef::new("shell", "two").unwrap());
+    assert!(matches!(
+        store.create(changed).await,
+        Err(StorageError::Conflict(_))
+    ));
+    assert_eq!(store.read("session").await.unwrap(), original);
+}
+#[test]
+fn invalid_deserialized_workspace_is_rejected_by_config() {
+    let mut config = session().config;
+    config.workspace = Some(rusty_bot_workspace::WorkspaceRef {
+        resolver: "".into(),
+        resource_id: "one".into(),
+    });
+    assert!(config.validate().is_err());
 }

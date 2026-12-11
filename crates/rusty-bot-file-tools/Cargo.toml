@@ -1,0 +1,22 @@
+[package]
+name = "rusty-bot-file-tools"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+bytes.workspace = true
+futures.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
+unicode-normalization = "0.1"
+unicode-segmentation = "1"
+similar = "2"
+rusty-bot-providers = { path = "../rusty-bot-providers" }
+rusty-bot-workspace = { path = "../rusty-bot-workspace" }

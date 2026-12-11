@@ -43,11 +43,18 @@ fn assert_clean_sources(directory: &Path) {
             for retired in RETIRED {
                 // A crate-level Unix-only compile error is intentional; runtime
                 // non-Unix fallback branches are not.
-                if *retired == "cfg(not(unix))]"
-                    && source.contains("compile_error!(\"rusty-bot-local requires a Unix host\")")
-                {
-                    assert_eq!(source.matches(retired).count(), 1);
-                    continue;
+                if *retired == "cfg(not(unix))]" {
+                    let forbids_unsupported_host = [
+                        "#[cfg(not(unix))]\ncompile_error!(\"rusty-bot-local requires a Unix host\");",
+                        "#[cfg(not(unix))]\ncompile_error!(\"skill-run requires a Unix host\");",
+                    ];
+                    if forbids_unsupported_host
+                        .iter()
+                        .any(|guard| source.contains(guard))
+                    {
+                        assert_eq!(source.matches(retired).count(), 1);
+                        continue;
+                    }
                 }
                 assert!(
                     !source.contains(retired),

@@ -5,10 +5,12 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+rusty-bot-workspace = { path = "../rusty-bot-workspace", version = "0.1.0" }
 rusty-bot-messages = { path = "../rusty-bot-messages", version = "0.1.0" }
 async-trait.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+url.workspace = true
 uuid.workspace = true

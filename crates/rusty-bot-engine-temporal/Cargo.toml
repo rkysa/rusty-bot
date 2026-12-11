@@ -6,22 +6,35 @@ rust-version = "1.92"
 license.workspace = true
 
 [dependencies]
+rusty-bot-durable-tool = { path = "../rusty-bot-durable-tool", version = "0.1.0" }
+rusty-bot-workspace = { path = "../rusty-bot-workspace", version = "0.1.0" }
+rusty-bot-skills = { path = "../rusty-bot-skills", version = "0.1.0" }
+rusty-bot-objects = { path = "../rusty-bot-objects", version = "0.1.0" }
 rusty-bot-providers = { path = "../rusty-bot-providers" }
 rusty-bot-session = { path = "../rusty-bot-session" }
 uuid.workspace = true
 async-trait.workspace = true
+tracing.workspace = true
 futures.workspace = true
 rusty-bot-core = { path = "../rusty-bot-core" }
 serde.workspace = true
 serde_json.workspace = true
+sha2 = "0.10"
+jsonschema.workspace = true
+thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 temporalio-macros = "=1.2.0"
 temporalio-common = { version = "=1.2.0", default-features = false, features = ["vendored-protox"] }
-temporalio-client = { version = "=1.2.0", default-features = false }
+temporalio-client = { version = "=1.2.0", default-features = false, features = ["tls-ring"] }
 temporalio-workflow = { version = "=1.2.0", default-features = false }
 temporalio-sdk = { version = "=1.2.0", default-features = false }
 
 [dev-dependencies]
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http2", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+tempfile = "3"
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 rusty-bot-postgres = { path = "../rusty-bot-postgres" }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "postgres"] }

@@ -85,16 +85,23 @@ pub(crate) fn classify(
             .filter_map(|k| v.get(k).and_then(Value::as_str))
             .find_map(|s| known(s).map(|k| (s, k)))
     });
-    let (kind, retryable) = recognized.map(|(_, k)| k).unwrap_or_else(|| match status {
-        Some(401) => (Auth, false),
-        Some(402) => (Billing, false),
-        Some(403) => (Permission, false),
-        Some(429) => (RateLimited, true),
-        Some(413) => (InvalidRequest, false),
-        Some(400..=499) => (InvalidRequest, false),
-        Some(500..=599) => (Server, true),
-        _ => (Protocol, false),
-    });
+    // Never promote an access or payment denial to a transient failure based on
+    // a contradictory error body (which may have come from a proxy).
+    let denial = match status {
+        Some(401) => Some((Auth, false)),
+        Some(402) => Some((Billing, false)),
+        Some(403) => Some((Permission, false)),
+        _ => None,
+    };
+    let (kind, retryable) = denial
+        .or_else(|| recognized.map(|(_, k)| k))
+        .unwrap_or(match status {
+            Some(429) => (RateLimited, true),
+            Some(413) => (InvalidRequest, false),
+            Some(400..=499) => (InvalidRequest, false),
+            Some(500..=599) => (Server, true),
+            _ => (Protocol, false),
+        });
     let mut error = ModelError::new(kind, "native provider request failed", retryable);
     error.status = status;
     error.provider_code = recognized
@@ -152,7 +159,7 @@ mod tests {
         )
         .unwrap();
         let error = match transport
-            .post("openai", "m", &json!({}), CancellationToken::new())
+            .post("openai", "m", &json!({}), CancellationToken::new(), None)
             .await
         {
             Err(e) => e.error,
@@ -193,6 +200,23 @@ mod tests {
             assert!(error.retryable);
             assert!(error.provider_code.is_none());
             task.await.unwrap();
+        }
+    }
+
+    #[test]
+    fn transient_body_does_not_override_access_or_payment_denial() {
+        for (status, kind) in [
+            (401, ModelErrorKind::Auth),
+            (402, ModelErrorKind::Billing),
+            (403, ModelErrorKind::Permission),
+        ] {
+            let err = classify(
+                Some(status),
+                Some(&json!({"error":{"code":"overloaded_error"}})),
+                &[],
+            );
+            assert_eq!(err.kind, kind);
+            assert!(!err.retryable);
         }
     }
 
